@@ -43,11 +43,11 @@
     "@eslint/js": "^10.0.1",
     "eslint": "^10.2.0",
     "globals": "^17.4.0",
-    "tshy": "^3.3.2",
-    "typescript": "~6.0.2",
+    "tshy": "^4.1.4",
+    "typescript": "~6.0.3",
     "typescript-eslint": "^8.58.1",
     "vite": "^8.1.7",
-    "vitest": "^4.1.4"
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "zod": "^4.4.3"
