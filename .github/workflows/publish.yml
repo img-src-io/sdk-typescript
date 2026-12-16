@@ -37,6 +37,12 @@ jobs:
       - name: Unit tests
         run: npm test
 
+  # Publishes with npm Trusted Publishing (OIDC), configured on npmjs.com for
+  # img-src-io/sdk-typescript + publish.yml. No NPM_TOKEN: write tokens now
+  # expire within 90 days. Trusted publishing needs npm >= 11.5.1 (Node 24
+  # bundles it) and attaches provenance automatically. registry-url is left
+  # out on purpose: the .npmrc it writes expects NODE_AUTH_TOKEN, which would
+  # shadow OIDC.
   publish:
     needs: test
     runs-on: ubuntu-latest
@@ -47,8 +53,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          registry-url: https://registry.npmjs.org
+          node-version: '24'
           cache: 'npm'
 
       - name: Install dependencies
@@ -65,9 +70,7 @@ jobs:
           echo "Publishing version $PKG_VERSION"
 
       - name: Publish to npm
-        run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public
 
   release:
     needs: publish

@@ -21,6 +21,7 @@ import {
   isConnectionError,
   isTimeoutError,
   matchContentType,
+  isCredentialHeader,
   matchStatusCode,
 } from "./http.js";
 import { Logger } from "./logger.js";
@@ -123,6 +124,20 @@ export class ClientSDK {
     if (!base) {
       return ERR(new InvalidRequestError("No base URL provided for operation"));
     }
+    // URL resolution drops "." and ".." segments and an empty segment
+    // collapses the path, so a path parameter with one of those values would
+    // send the request to another endpoint: deleteImagePath("..", id) became
+    // DELETE /api/v1/images/{id}. Path templates have no such segments, and
+    // "/" inside a parameter is percent-encoded, so any here came from a
+    // parameter value.
+    if (path.split("/").slice(1).some((s) => s === "" || s === "." || s === "..")) {
+      return ERR(
+        new InvalidRequestError(
+          'Path parameters must not be empty, "." or ".."',
+        ),
+      );
+    }
+
     const reqURL = new URL(base);
     const inputURL = new URL(path, reqURL);
 
@@ -192,10 +207,12 @@ export class ClientSDK {
       ...options?.fetchOptions,
       ...options,
     };
-    if (!fetchOptions?.signal && conf.timeoutMs && conf.timeoutMs > 0) {
-      const timeoutSignal = AbortSignal.timeout(conf.timeoutMs);
-      fetchOptions.signal = timeoutSignal;
-    }
+    // The timeout signal is created per attempt in _do. A single signal made
+    // here would be shared by every retry, so after the first timeout each
+    // retry would abort at once until maxElapsedTime (1 hour by default).
+    const timeoutMs = !fetchOptions?.signal && conf.timeoutMs && conf.timeoutMs > 0
+      ? conf.timeoutMs
+      : undefined;
 
     if (conf.body instanceof ReadableStream) {
       Object.assign(fetchOptions, { duplex: "half" });
@@ -220,7 +237,11 @@ export class ClientSDK {
       );
     }
 
-    return OK(new Request(input.url, input.options));
+    const request = new Request(input.url, input.options);
+    if (timeoutMs !== undefined && !input.options?.signal) {
+      requestTimeouts.set(request, timeoutMs);
+    }
+    return OK(request);
   }
 
   public async _do(
@@ -244,7 +265,13 @@ export class ClientSDK {
 
     return retry(
       async () => {
-        const req = await this.#hooks.beforeRequest(context, request.clone());
+        const timeoutMs = requestTimeouts.get(request);
+        const attempt = timeoutMs === undefined
+          ? request.clone()
+          : new Request(request.clone(), {
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+        const req = await this.#hooks.beforeRequest(context, attempt);
         await logRequest(this.#logger, req).catch((e) =>
           this.#logger?.log("Failed to log request:", e)
         );
@@ -303,6 +330,15 @@ export class ClientSDK {
   }
 }
 
+// Per-attempt timeouts for requests built by _createRequest (see there).
+const requestTimeouts = new WeakMap<Request, number>();
+
+// Debug logs often end up in shared places (CI output, log aggregators), so
+// credential header values are never printed.
+function redactHeader(name: string, value: string): string {
+  return isCredentialHeader(name) ? "[REDACTED]" : value;
+}
+
 const jsonLikeContentTypeRE = /^(application|text)\/([^+]+\+)*json.*/;
 const jsonlLikeContentTypeRE =
   /^(application|text)\/([^+]+\+)*(jsonl|x-ndjson)\b.*/;
@@ -318,7 +354,7 @@ async function logRequest(logger: Logger | undefined, req: Request) {
 
   logger.group("Headers:");
   for (const [k, v] of req.headers.entries()) {
-    logger.log(`${k}: ${v}`);
+    logger.log(`${k}: ${redactHeader(k, v)}`);
   }
   logger.groupEnd();
 
@@ -364,7 +400,7 @@ async function logResponse(
 
   logger.group("Headers:");
   for (const [k, v] of res.headers.entries()) {
-    logger.log(`${k}: ${v}`);
+    logger.log(`${k}: ${redactHeader(k, v)}`);
   }
   logger.groupEnd();
 

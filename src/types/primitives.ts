@@ -130,24 +130,27 @@ export function literalBigInt<T extends bigint>(value: T): z.ZodMiniType<T> {
   return z.pipe(z.literal(String(value)), z.transform((x) => BigInt(x))) as any;
 }
 
-export function optional<T extends z.ZodMiniType>(t: T) {
-  return z.union([
-    z.undefined(),
+// zod >= 4.4 treats an object key as optional only when its schema is
+// z.optional(...); a union containing z.undefined() no longer counts, so an
+// omitted key failed validation. The API omits absent fields rather than
+// sending null, so both helpers must wrap in z.optional.
 
-    // Null -> undefined
-    z.pipe(z.null(), z.transform(() => unrecognized(undefined))),
-    t,
-  ]);
+export function optional<T extends z.ZodMiniType>(t: T) {
+  return z.optional(
+    z.union([
+      // Null -> undefined
+      z.pipe(z.null(), z.transform(() => unrecognized(undefined))),
+      t,
+    ]),
+  );
 }
 
 export function nullable<T extends z.ZodMiniType>(t: T) {
-  return z.union([
-    z.null(),
-
-    // Undefined -> null
-    z.pipe(z.undefined(), z.transform(() => defaultToZeroValue(null))),
-    t,
-  ]);
+  return z.pipe(
+    z.optional(z.union([z.null(), t])),
+    // Undefined (or an omitted key) -> null
+    z.transform((x) => (x === undefined ? defaultToZeroValue(null) : x)),
+  );
 }
 
 function zodDefaultToZeroValue<T>(value: T): z.ZodMiniType<T> {
