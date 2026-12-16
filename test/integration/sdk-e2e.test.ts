@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
-import { describe, it, expect, beforeAll } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Imgsrc } from "../../src/index.js";
 
 /**
@@ -8,9 +8,23 @@ import { Imgsrc } from "../../src/index.js";
  * Requires IMGSRC_API_KEY environment variable.
  *
  * Run: IMGSRC_API_KEY=<key> npm test -- test/integration/sdk-e2e.test.ts
+ *
+ * Each API call takes about a second, so the three independent groups below
+ * (settings and usage, the image lifecycle, the preset lifecycle) run at the
+ * same time. Tests inside a group run in order (`inOrder`), because each
+ * builds on the one before. Each group deletes what it created in afterAll,
+ * also when a test failed halfway.
  */
 
 const API_KEY = process.env["IMGSRC_API_KEY"];
+
+// Unique per run, so two runs on one account never touch each other's data.
+const RUN_ID = randomUUID().slice(0, 8);
+
+const inOrder = { concurrent: false };
+
+const isForbidden = (err: unknown) =>
+  (err as { httpMeta?: { response?: Response } })?.httpMeta?.response?.status === 403;
 
 /** Build a unique 8x8 PNG with random pixel data (avoids content dedup). */
 function makeUniquePng(): Uint8Array {
@@ -51,9 +65,8 @@ function makeUniquePng(): Uint8Array {
   ]);
 }
 
-describe.skipIf(!API_KEY)("SDK E2E Integration", () => {
+describe.skipIf(!API_KEY)("SDK E2E Integration", { concurrent: true }, () => {
   let sdk: Imgsrc;
-  let uploadedImageId: string;
 
   beforeAll(() => {
     sdk = new Imgsrc({
@@ -62,205 +75,196 @@ describe.skipIf(!API_KEY)("SDK E2E Integration", () => {
     });
   });
 
-  // ─── Settings ───────────────────────────────────────────
-
-  it("settings.getSettings()", async () => {
-    const res = await sdk.settings.getSettings();
-    expect(res.httpMeta.response.status).toBe(200);
-    const settings = res.settingsResponse!.settings;
-    expect(settings.username).toBeTruthy();
-    expect(settings.plan).toBeTruthy();
-    expect(typeof settings.defaultQuality).toBe("number");
-    console.log(
-      `  [settings] user=${settings.username} plan=${settings.plan}`
-    );
-  });
-
-  it("settings.updateSettings() - change theme and revert", async () => {
-    const current = (await sdk.settings.getSettings()).settingsResponse!
-      .settings;
-    const originalTheme = current.theme;
-    const newTheme = originalTheme === "dark" ? "light" : "dark";
-
-    // Update
-    const updated = await sdk.settings.updateSettings({ theme: newTheme });
-    expect(updated.httpMeta.response.status).toBe(200);
-    expect(updated.settingsUpdateResponse!.settings.theme).toBe(newTheme);
-
-    // Revert
-    const reverted = await sdk.settings.updateSettings({
-      theme: originalTheme,
-    });
-    expect(reverted.settingsUpdateResponse!.settings.theme).toBe(
-      originalTheme
-    );
-    console.log(
-      `  [settings] theme: ${originalTheme} -> ${newTheme} -> ${originalTheme}`
-    );
-  });
-
-  // ─── Usage ──────────────────────────────────────────────
-
-  it("usage.getUsage()", async () => {
-    const res = await sdk.usage.getUsage();
-    expect(res.httpMeta.response.status).toBe(200);
-    const usage = res.usageResponse!;
-    expect(usage.plan).toBeTruthy();
-    expect(usage.planName).toBeTruthy();
-    expect(typeof usage.totalImages).toBe("number");
-    expect(usage.credits).toBeDefined();
-    expect(typeof usage.credits.storageBytes).toBe("number");
-    expect(usage.currentPeriod).toBeDefined();
-    expect(usage.planLimits).toBeDefined();
-    console.log(
-      `  [usage] plan=${usage.planName} images=${usage.totalImages} storage=${usage.storageUsedMb}MB`
-    );
-  });
-
-  // ─── Images: Upload ─────────────────────────────────────
-
-  it("images.uploadImage()", async () => {
-    const png = makeUniquePng();
-    const res = await sdk.images.uploadImage({
-      file: {
-        fileName: `sdk-test-${Date.now()}.png`,
-        content: png,
-      },
-      // A folder: the API appends the file name.
-      targetPath: "sdk-test",
-    });
-    // makeUniquePng() makes each upload new; a duplicate would be a 409.
-    expect(res.httpMeta.response.status).toBe(201);
-    const upload = res.uploadResponse!;
-    uploadedImageId = upload.id;
-    expect(upload.id).toBeTruthy();
-    expect(upload.url).toBeTruthy();
-    expect(upload.visibility).toBeTruthy();
-    expect(upload.size).toBeGreaterThan(0);
-    expect(upload.paths.length).toBeGreaterThan(0);
-    console.log(
-      `  [upload] id=${upload.id} size=${upload.size} visibility=${upload.visibility}`
-    );
-  });
-
-  // ─── Images: List ───────────────────────────────────────
-
-  it("images.listImages()", async () => {
-    // PageIterator: first page data is on the returned object itself
-    const firstPage = await sdk.images.listImages(5, undefined, "sdk-test");
-    expect(firstPage.httpMeta.response.status).toBe(200);
-    const list = firstPage.imageListResponse!;
-    expect(list.images.length).toBeGreaterThan(0);
-    console.log(
-      `  [list] total=${list.total} returned=${list.images.length}`
-    );
-  });
-
-  // ─── Images: Search ─────────────────────────────────────
-
-  it("images.searchImages()", async () => {
-    const res = await sdk.images.searchImages("sdk-test");
-    expect(res.httpMeta.response.status).toBe(200);
-    const search = res.searchResponse!;
-    expect(search.results).toBeDefined();
-    console.log(
-      `  [search] query="sdk-test" results=${search.results.length}`
-    );
-  });
-
-  // ─── Images: Get Metadata ───────────────────────────────
-
-  it("images.getImage()", async () => {
-    expect(uploadedImageId).toBeTruthy();
-
-    const res = await sdk.images.getImage(uploadedImageId);
-    expect(res.httpMeta.response.status).toBe(200);
-    const meta = res.metadataResponse!;
-    expect(meta.id).toBe(uploadedImageId);
-    expect(meta.visibility).toBeTruthy();
-    expect(meta.urls).toBeDefined();
-    expect(meta.links).toBeDefined();
-    console.log(
-      `  [getImage] id=${meta.id} visibility=${meta.visibility}`
-    );
-  });
-
-  // ─── Images: Update Visibility ──────────────────────────
-
-  it("images.updateImageVisibility()", async () => {
-    expect(uploadedImageId).toBeTruthy();
-
-    try {
-      const res = await sdk.images.updateImageVisibility(uploadedImageId, {
-        visibility: "private",
-      });
+  describe("settings and usage", () => {
+    it("settings.getSettings()", inOrder, async () => {
+      const res = await sdk.settings.getSettings();
       expect(res.httpMeta.response.status).toBe(200);
-      const updated = res.updateVisibilityResponse!;
-      expect(updated.visibility).toBe("private");
-      console.log(
-        `  [visibility] id=${updated.id} -> ${updated.visibility}`
-      );
+      const settings = res.settingsResponse!.settings;
+      expect(settings.username).toBeTruthy();
+      expect(settings.plan).toBeTruthy();
+      expect(typeof settings.defaultQuality).toBe("number");
+      console.log(`  [settings] user=${settings.username} plan=${settings.plan}`);
+    });
 
-      // Revert to public
-      const reverted = await sdk.images.updateImageVisibility(uploadedImageId, {
-        visibility: "public",
+    it("settings.updateSettings() - change theme and revert", inOrder, async () => {
+      const current = (await sdk.settings.getSettings()).settingsResponse!.settings;
+      const originalTheme = current.theme;
+      const newTheme = originalTheme === "dark" ? "light" : "dark";
+
+      try {
+        const updated = await sdk.settings.updateSettings({ theme: newTheme });
+        expect(updated.httpMeta.response.status).toBe(200);
+        expect(updated.settingsUpdateResponse!.settings.theme).toBe(newTheme);
+      } finally {
+        // Revert even when the update's checks fail.
+        const reverted = await sdk.settings.updateSettings({ theme: originalTheme });
+        expect(reverted.settingsUpdateResponse!.settings.theme).toBe(originalTheme);
+      }
+      console.log(`  [settings] theme: ${originalTheme} -> ${newTheme} -> ${originalTheme}`);
+    });
+
+    it("usage.getUsage()", inOrder, async () => {
+      const res = await sdk.usage.getUsage();
+      expect(res.httpMeta.response.status).toBe(200);
+      const usage = res.usageResponse!;
+      expect(usage.plan).toBeTruthy();
+      expect(usage.planName).toBeTruthy();
+      expect(typeof usage.totalImages).toBe("number");
+      expect(usage.credits).toBeDefined();
+      expect(typeof usage.credits.storageBytes).toBe("number");
+      expect(usage.currentPeriod).toBeDefined();
+      expect(usage.planLimits).toBeDefined();
+      console.log(
+        `  [usage] plan=${usage.planName} images=${usage.totalImages} storage=${usage.storageUsedMb}MB`,
+      );
+    });
+  });
+
+  describe("image lifecycle", () => {
+    const folder = `sdk-test-${RUN_ID}`;
+    let uploadedImageId: string | undefined;
+
+    afterAll(async () => {
+      // Only set while the image still exists.
+      if (uploadedImageId) {
+        await sdk.images.deleteImage(uploadedImageId).catch((err: unknown) => {
+          console.log(`  [cleanup] could not delete image ${uploadedImageId}: ${err}`);
+        });
+      }
+    });
+
+    it("images.uploadImage()", inOrder, async () => {
+      const res = await sdk.images.uploadImage({
+        file: {
+          fileName: `sdk-test-${RUN_ID}.png`,
+          content: makeUniquePng(),
+        },
+        // A folder: the API appends the file name.
+        targetPath: folder,
       });
-      expect(reverted.updateVisibilityResponse!.visibility).toBe("public");
-    } catch (err: any) {
-      if (err?.httpMeta?.response?.status === 403) {
-        console.log("  [visibility] SKIPPED (Pro plan required)");
-      } else {
+      // makeUniquePng() makes each upload new; a duplicate would be a 409.
+      expect(res.httpMeta.response.status).toBe(201);
+      const upload = res.uploadResponse!;
+      uploadedImageId = upload.id;
+      expect(upload.id).toBeTruthy();
+      expect(upload.url).toBeTruthy();
+      expect(upload.visibility).toBeTruthy();
+      expect(upload.size).toBeGreaterThan(0);
+      expect(upload.paths).toEqual([`${folder}/sdk-test-${RUN_ID}.png`]);
+      console.log(
+        `  [upload] id=${upload.id} size=${upload.size} visibility=${upload.visibility}`,
+      );
+    });
+
+    it("images.listImages()", inOrder, async () => {
+      // PageIterator: first page data is on the returned object itself
+      const firstPage = await sdk.images.listImages(5, undefined, folder);
+      expect(firstPage.httpMeta.response.status).toBe(200);
+      const list = firstPage.imageListResponse!;
+      expect(list.images.map((i) => i.id)).toContain(uploadedImageId);
+      console.log(`  [list] total=${list.total} returned=${list.images.length}`);
+    });
+
+    it("images.searchImages()", inOrder, async () => {
+      const res = await sdk.images.searchImages("sdk-test");
+      expect(res.httpMeta.response.status).toBe(200);
+      const search = res.searchResponse!;
+      expect(search.results).toBeDefined();
+      console.log(`  [search] query="sdk-test" results=${search.results.length}`);
+    });
+
+    it("images.getImage()", inOrder, async () => {
+      expect(uploadedImageId).toBeTruthy();
+
+      const res = await sdk.images.getImage(uploadedImageId!);
+      expect(res.httpMeta.response.status).toBe(200);
+      const meta = res.metadataResponse!;
+      expect(meta.id).toBe(uploadedImageId);
+      expect(meta.visibility).toBeTruthy();
+      expect(meta.urls).toBeDefined();
+      expect(meta.links).toBeDefined();
+      console.log(`  [getImage] id=${meta.id} visibility=${meta.visibility}`);
+    });
+
+    it("images.updateImageVisibility()", inOrder, async (ctx) => {
+      expect(uploadedImageId).toBeTruthy();
+
+      try {
+        const res = await sdk.images.updateImageVisibility(uploadedImageId!, {
+          visibility: "private",
+        });
+        expect(res.httpMeta.response.status).toBe(200);
+        const updated = res.updateVisibilityResponse!;
+        expect(updated.visibility).toBe("private");
+        console.log(`  [visibility] id=${updated.id} -> ${updated.visibility}`);
+
+        // Revert to public
+        const reverted = await sdk.images.updateImageVisibility(uploadedImageId!, {
+          visibility: "public",
+        });
+        expect(reverted.updateVisibilityResponse!.visibility).toBe("public");
+      } catch (err: unknown) {
+        if (isForbidden(err)) ctx.skip("Pro plan required (403)");
         throw err;
       }
-    }
-  });
+    });
 
-  // ─── Images: Create Signed URL (Pro only) ───────────────
+    it("images.createSignedUrl()", inOrder, async (ctx) => {
+      expect(uploadedImageId).toBeTruthy();
 
-  it("images.createSignedUrl()", async () => {
-    expect(uploadedImageId).toBeTruthy();
-
-    try {
-      const res = await sdk.images.createSignedUrl(uploadedImageId, {
-        expiresInSeconds: 300,
-      });
-      expect(res.httpMeta.response.status).toBe(200);
-      const signed = res.signedUrlResponse!;
-      expect(signed.signedUrl).toBeTruthy();
-      expect(signed.expiresAt).toBeGreaterThan(0);
-      console.log(
-        `  [signedUrl] url=${signed.signedUrl.slice(0, 60)}...`
-      );
-    } catch (err: any) {
-      if (err?.httpMeta?.response?.status === 403) {
-        console.log("  [signedUrl] SKIPPED (Pro plan required)");
-      } else {
+      try {
+        const res = await sdk.images.createSignedUrl(uploadedImageId!, {
+          expiresInSeconds: 300,
+        });
+        expect(res.httpMeta.response.status).toBe(200);
+        const signed = res.signedUrlResponse!;
+        expect(signed.signedUrl).toBeTruthy();
+        expect(signed.expiresAt).toBeGreaterThan(0);
+        console.log(`  [signedUrl] url=${signed.signedUrl.slice(0, 60)}...`);
+      } catch (err: unknown) {
+        if (isForbidden(err)) ctx.skip("Pro plan required (403)");
         throw err;
       }
-    }
-  });
+    });
 
-  // ─── Presets (Pro only) ─────────────────────────────────
+    it("images.deleteImage()", inOrder, async () => {
+      expect(uploadedImageId).toBeTruthy();
+
+      const res = await sdk.images.deleteImage(uploadedImageId!);
+      expect(res.httpMeta.response.status).toBe(200);
+      uploadedImageId = undefined;
+      const deleted = res.deleteResponse!;
+      expect(deleted.message).toBeTruthy();
+      console.log(`  [delete] ${deleted.message}`);
+    });
+  });
 
   describe("presets (Pro plan)", () => {
+    const presetName = `sdk-test-preset-${RUN_ID}`;
     let createdPresetId: string | undefined;
-    const presetName = `sdk-test-preset-${Date.now()}`;
+    // Only set while the preset still exists.
+    let liveName: string | undefined;
 
-    it("presets.listPresets()", async () => {
+    afterAll(async () => {
+      if (liveName) {
+        await sdk.presets.deletePreset(liveName).catch((err: unknown) => {
+          console.log(`  [cleanup] could not delete preset ${liveName}: ${err}`);
+        });
+      }
+    });
+
+    it("presets.listPresets()", inOrder, async (ctx) => {
       try {
         const res = await sdk.presets.listPresets();
         expect(res.httpMeta.response.status).toBe(200);
         console.log("  [presets.list] OK");
-      } catch (err: any) {
-        if (err?.httpMeta?.response?.status === 403) {
-          console.log("  [presets.list] SKIPPED (Pro plan required)");
-        } else {
-          throw err;
-        }
+      } catch (err: unknown) {
+        if (isForbidden(err)) ctx.skip("Pro plan required (403)");
+        throw err;
       }
     });
 
-    it("presets.createPreset()", async () => {
+    it("presets.createPreset()", inOrder, async (ctx) => {
       try {
         const res = await sdk.presets.createPreset({
           name: presetName,
@@ -268,63 +272,39 @@ describe.skipIf(!API_KEY)("SDK E2E Integration", () => {
           params: { w: 200, h: 200, fit: "cover", q: 80 },
         });
         expect(res.httpMeta.response.status).toBe(201);
+        liveName = presetName;
         createdPresetId = res.preset?.id;
-        console.log(
-          `  [presets.create] id=${createdPresetId} name=${presetName}`
-        );
-      } catch (err: any) {
-        if (err?.httpMeta?.response?.status === 403) {
-          console.log("  [presets.create] SKIPPED (Pro plan required)");
-        } else {
-          throw err;
-        }
+        console.log(`  [presets.create] id=${createdPresetId} name=${presetName}`);
+      } catch (err: unknown) {
+        if (isForbidden(err)) ctx.skip("Pro plan required (403)");
+        throw err;
       }
     });
 
-    it("presets.getPreset()", async () => {
-      if (!createdPresetId) {
-        console.log("  [presets.get] SKIPPED (no preset created)");
-        return;
-      }
-      const res = await sdk.presets.getPreset(createdPresetId);
+    it("presets.getPreset()", inOrder, async (ctx) => {
+      if (!createdPresetId) ctx.skip("no preset was created");
+      const res = await sdk.presets.getPreset(createdPresetId!);
       expect(res.httpMeta.response.status).toBe(200);
       expect(res.preset!.name).toBe(presetName);
       console.log("  [presets.get] OK");
     });
 
-    it("presets.updatePreset()", async () => {
-      if (!createdPresetId) {
-        console.log("  [presets.update] SKIPPED (no preset created)");
-        return;
-      }
-      const res = await sdk.presets.updatePreset(createdPresetId, {
+    it("presets.updatePreset()", inOrder, async (ctx) => {
+      if (!createdPresetId) ctx.skip("no preset was created");
+      const res = await sdk.presets.updatePreset(createdPresetId!, {
         description: "Updated by SDK E2E test",
       });
       expect(res.httpMeta.response.status).toBe(200);
       console.log("  [presets.update] OK");
     });
 
-    it("presets.deletePreset()", async () => {
-      if (!createdPresetId) {
-        console.log("  [presets.delete] SKIPPED (no preset created)");
-        return;
-      }
+    it("presets.deletePreset()", inOrder, async (ctx) => {
+      if (!liveName) ctx.skip("no preset was created");
       // API expects preset name for deletion, not UUID
       const res = await sdk.presets.deletePreset(presetName);
       expect(res.httpMeta.response.status).toBe(200);
+      liveName = undefined;
       console.log("  [presets.delete] OK");
     });
-  });
-
-  // ─── Images: Delete (cleanup) ───────────────────────────
-
-  it("images.deleteImage()", async () => {
-    expect(uploadedImageId).toBeTruthy();
-
-    const res = await sdk.images.deleteImage(uploadedImageId);
-    expect(res.httpMeta.response.status).toBe(200);
-    const deleted = res.deleteResponse!;
-    expect(deleted.message).toBeTruthy();
-    console.log(`  [delete] ${deleted.message}`);
   });
 });

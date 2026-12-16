@@ -173,7 +173,12 @@ export class ClientSDK {
 
         return response;
       },
-      { config: options.retryConfig, statusCodes: options.retryCodes },
+      {
+        config: options.retryConfig,
+        statusCodes: options.retryCodes,
+        // Follows the caller's signal; the per-attempt timeouts are not on it.
+        signal: request.signal,
+      },
     ).then(
       (response) => OK({ response, release }),
       (err) => {
