@@ -127,11 +127,12 @@ git push origin v0.3.0
 
 1. Runs full test suite across Node.js 20, 22, 24
 2. Validates git tag matches `package.json` version (fails if mismatch)
-3. Publishes to npm with `--provenance` flag (supply chain security)
+3. Publishes to npm with Trusted Publishing (OIDC, provenance attached automatically)
 4. Creates a GitHub Release with auto-generated notes
 
 **Requirements:**
-- `NPM_TOKEN` secret in GitHub repository settings
+- A Trusted Publisher on npmjs.com for `@img-src/sdk`: GitHub Actions, `img-src-io/sdk-typescript`, workflow `publish.yml`, with `npm publish` allowed. There is no `NPM_TOKEN`; npm write tokens expire within 90 days.
+- npm >= 11.5.1 in the publish job (Node 24 bundles it), and no `registry-url` in `setup-node`, whose `.npmrc` expects `NODE_AUTH_TOKEN`
 - Tag format: `v*` (e.g., `v0.3.0`)
 - Tag version must match `package.json` version exactly
 
