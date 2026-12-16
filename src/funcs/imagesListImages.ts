@@ -6,6 +6,7 @@ import * as z from "zod/v4-mini";
 import { ImgsrcCore } from "../core.js";
 import { dlv } from "../lib/dlv.js";
 import { encodeFormQuery } from "../lib/encodings.js";
+import { requestWithoutCredentials } from "../lib/http.js";
 import * as M from "../lib/matchers.js";
 import { compactMap } from "../lib/primitives.js";
 import { safeParse } from "../lib/schemas.js";
@@ -173,8 +174,9 @@ async function $do(
   }
   const response = doResult.value;
 
+  const metaReq = requestWithoutCredentials(req);
   const responseFields = {
-    HttpMeta: { Response: response, Request: req },
+    HttpMeta: { Response: response, Request: metaReq },
   };
 
   const [result, raw] = await M.match<
@@ -196,7 +198,7 @@ async function $do(
     M.jsonErr(500, errors.ErrorResponse$inboundSchema),
     M.fail("4XX"),
     M.fail("5XX"),
-  )(response, req, { extraFields: responseFields });
+  )(response, metaReq, { extraFields: responseFields });
   if (!result.ok) {
     return [haltIterator(result), {
       status: "complete",

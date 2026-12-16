@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { imageListItemFromJSON } from "../../src/models/components/imagelistitem.js";
+import { presetFromJSON } from "../../src/models/components/preset.js";
 
 describe("ImageListItem", () => {
   const baseItem = {
@@ -51,6 +52,52 @@ describe("ImageListItem", () => {
         "https://example.com/signed?token=xyz"
       );
       expect(result.value.activeSignedUrl!.expiresAt).toBe(1700000000);
+    }
+  });
+
+  it("parses when optional keys are omitted, as the API sends them", () => {
+    const {
+      sanitized_filename: _s,
+      cdn_url: _c,
+      active_signed_url: _a,
+      ...omitted
+    } = baseItem;
+    const result = imageListItemFromJSON(JSON.stringify(omitted));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.sanitizedFilename).toBeUndefined();
+      expect(result.value.cdnUrl).toBeUndefined();
+      expect(result.value.activeSignedUrl).toBeUndefined();
+    }
+  });
+
+  it("still rejects an omitted required key", () => {
+    const { id: _id, ...withoutId } = baseItem;
+    expect(imageListItemFromJSON(JSON.stringify(withoutId)).ok).toBe(false);
+  });
+});
+
+describe("nullable fields", () => {
+  const preset = {
+    id: "p1",
+    name: "thumb",
+    params: { w: 200 },
+    created_at: 1,
+    updated_at: 2,
+    usage_count: 0,
+  };
+
+  it("maps an omitted nullable key to null", () => {
+    const result = presetFromJSON(JSON.stringify(preset));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.description).toBeNull();
+  });
+
+  it("keeps null and string values", () => {
+    for (const description of [null, "small"]) {
+      const result = presetFromJSON(JSON.stringify({ ...preset, description }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.description).toBe(description);
     }
   });
 });

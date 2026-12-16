@@ -321,3 +321,31 @@ export function isAbortError(err: unknown): boolean {
 
   return isNative || isLegacyNative || isGenericErr;
 }
+
+// Headers whose values are credentials.
+const credentialHeaders = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+]);
+
+export function isCredentialHeader(name: string): boolean {
+  return credentialHeaders.has(name.toLowerCase());
+}
+
+/**
+ * A copy of `req` without credential headers, for the request exposed on
+ * results and errors as `httpMeta.request`. Those objects get logged, and
+ * Node's util.inspect prints a Request's headers, bearer token included.
+ * The body is left out: the SDK sends a clone, and the copy is for
+ * inspecting method, URL and headers.
+ */
+export function requestWithoutCredentials(req: Request): Request {
+  const headers = new Headers(req.headers);
+  for (const name of credentialHeaders) {
+    headers.delete(name);
+  }
+  return new Request(req.url, { method: req.method, headers });
+}

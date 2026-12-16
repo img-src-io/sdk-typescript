@@ -76,6 +76,10 @@ src/
 - Paginated endpoints return async iterables (`for await...of`)
 - `HTTPClient` supports hooks (`beforeRequest`, `requestError`, `response`) and custom fetcher injection
 - Error hierarchy: `ImgsrcError` → `ErrorResponse` (HTTP errors), plus `ConnectionError`, `RequestTimeoutError`, etc. (network errors)
+- **Optional response fields must be wrapped in `z.optional`.** zod ≥ 4.4 treats an object key as optional only then; a union with `z.undefined()` no longer counts. The API omits absent fields instead of sending null. Until 0.3.4, `types.optional`/`types.nullable` used the union form, so every list call and every API error without `error.path` failed with `ResponseValidationError` (the 0.3.3 tests passed null instead of omitting keys, which hid it). Test responses with keys omitted, as the API sends them.
+- **A func's `$do` must never throw.** `APIPromise` keeps a second derived promise, so a throw becomes an unhandled rejection that crashes Node. Return `ERR(...)`; request-shape checks belong in `_createRequest`, which returns a `Result` (it rejects empty, `.` and `..` path segments there).
+- **Credentials stay out of what consumers log.** `httpMeta.request` on results and errors is a copy without credential headers (`requestWithoutCredentials` in `lib/http.ts`), and `debugLogger` prints those headers as `[REDACTED]`.
+- **`timeoutMs` applies per attempt.** `_do` creates a fresh `AbortSignal.timeout` for each retry; one signal shared across retries made every retry abort at once until `maxElapsedTime` (1 h).
 
 ### ESLint Configuration
 
