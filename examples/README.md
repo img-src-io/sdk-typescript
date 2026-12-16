@@ -1,31 +1,23 @@
-# @img-src/sdk Examples
+# @img-src/sdk examples
 
-This directory contains example scripts demonstrating how to use the @img-src/sdk SDK.
+Scripts that call the img-src API with this SDK.
 
 ## Prerequisites
 
-- Node.js (v18 or higher)
+- Node.js 20 or later
 - npm
+- An API key with the `imgsrc_` prefix, from https://img-src.io/settings
 
 ## Setup
 
-1. Copy `.env.template` to `.env`:
-   ```bash
-   cp .env.template .env
-   ```
-
-2. Edit `.env` and add your actual credentials
-
-## Running the Examples
-
-To run an example file from the examples directory:
-
 ```bash
-npm run build && npx tsx example.ts
+cp .env.template .env   # then set IMGSRC_API_KEY in .env
+npm run build           # builds the SDK in the parent directory and installs the examples
 ```
 
-## Creating new examples
+## Running an example
 
-Duplicate an existing example file, they won't be overwritten by the generation process.
-
-
+```bash
+npx tsx getUsage.example.ts
+npx tsx uploadImage.example.ts   # uploads ./photo.png; put an image there first
+```
