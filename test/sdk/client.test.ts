@@ -1,46 +1,17 @@
 import { describe, it, expect } from "vitest";
 import { inspect } from "node:util";
 import { Imgsrc } from "../../src/index.js";
+import { API_KEY, json, sdkWith } from "../helpers.js";
 import { SDK_METADATA } from "../../src/lib/config.js";
 import pkg from "../../package.json" with { type: "json" };
-import { HTTPClient } from "../../src/lib/http.js";
-import { ImgsrcCore } from "../../src/core.js";
 import { imagesDeleteImagePath } from "../../src/funcs/imagesDeleteImagePath.js";
+import { presetsListPresets } from "../../src/funcs/presetsListPresets.js";
 import { ErrorResponse } from "../../src/models/errors/errorresponse.js";
 import {
   InvalidRequestError,
   RequestTimeoutError,
+  UnexpectedClientError,
 } from "../../src/models/errors/httpclienterrors.js";
-
-// These tests drive the real SDK end to end and fake only fetch.
-
-const API_KEY = "imgsrc_test_secret_key";
-
-type Fetcher = (req: Request) => Promise<Response>;
-
-function sdkWith(fetcher: Fetcher, extra: Record<string, unknown> = {}) {
-  const calls: Request[] = [];
-  const sdk = new Imgsrc({
-    bearerAuth: API_KEY,
-    httpClient: new HTTPClient({
-      fetcher: (input) => {
-        const req = input as Request;
-        calls.push(req);
-        // Like real fetch, refuse a request whose signal is already aborted.
-        if (req.signal.aborted) return Promise.reject(req.signal.reason);
-        return fetcher(req);
-      },
-    }),
-    ...extra,
-  });
-  return { sdk, calls };
-}
-
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
 
 // The shapes the API actually sends: optional keys are omitted, not null.
 const notFound = {
@@ -103,6 +74,25 @@ describe("credentials", () => {
     expect(metaReq.headers.get("authorization")).toBeNull();
     expect(metaReq.method).toBe("GET");
     expect(metaReq.url).toBe("https://api.img-src.io/api/v1/images/missing");
+  });
+
+  it("keeps the key out of $inspect()'s request", async () => {
+    const { sdk } = sdkWith(async () => json(200, { presets: [], total: 0 }));
+    const [, call] = await presetsListPresets(sdk).$inspect();
+    expect(call.status).toBe("complete");
+    if (call.status === "complete") {
+      expect(call.request.headers.get("authorization")).toBeNull();
+    }
+  });
+
+  it("returns an error Result for a key a header cannot carry", async () => {
+    const { sdk, calls } = sdkWith(async () => json(200, listPage), {
+      bearerAuth: "imgsrc_abc\u2026",
+    });
+    const res = await presetsListPresets(sdk);
+    expect(res.ok).toBe(false);
+    expect(res.error).toBeInstanceOf(UnexpectedClientError);
+    expect(calls).toHaveLength(0);
   });
 
   it("redacts credentials in debug logs", async () => {
@@ -178,6 +168,34 @@ describe("timeouts with retries", () => {
       RequestTimeoutError,
     );
   });
+
+  it("reports a timeout while the body is still arriving", async () => {
+    // Like real fetch, aborting the request errors the body stream.
+    const { sdk } = sdkWith(
+      async (req) =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              req.signal.addEventListener("abort", () => c.error(req.signal.reason));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      { timeoutMs: 30 },
+    );
+    await expect(sdk.images.listImages()).rejects.toBeInstanceOf(
+      RequestTimeoutError,
+    );
+  });
+
+  it("stops the timer once the response is read", async () => {
+    const { sdk, calls } = sdkWith(async () => json(200, listPage), {
+      timeoutMs: 20,
+    });
+    await sdk.images.listImages();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(calls[0]!.signal.aborted).toBe(false);
+  });
 });
 
 describe("path parameters", () => {
@@ -193,19 +211,26 @@ describe("path parameters", () => {
   });
 
   it("returns an error Result from standalone functions instead of rejecting", async () => {
-    const core = new ImgsrcCore({ bearerAuth: API_KEY });
-    const result = await imagesDeleteImagePath(core, "..", "abc");
+    const { sdk, calls } = sdkWith(async () => json(200, {}));
+    const result = await imagesDeleteImagePath(sdk, "..", "abc");
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toBeInstanceOf(InvalidRequestError);
+    expect(calls).toHaveLength(0);
   });
 
-  it("still encodes slashes and dots inside a segment", async () => {
-    const { sdk, calls } = sdkWith(async () =>
-      json(200, { success: true, message: "deleted", deleted_at: "2026-12-01T00:00:00Z" }),
-    );
-    await sdk.images.deleteImagePath("john", "blog/../a.png").catch(() => {});
+  it("rejects a dot segment inside a nested filepath", async () => {
+    const { sdk, calls } = sdkWith(async () => json(200, {}));
+    await expect(
+      sdk.images.deleteImagePath("john", "blog/../a.png"),
+    ).rejects.toBeInstanceOf(InvalidRequestError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("encodes characters inside a segment, but not the slashes between", async () => {
+    const { sdk, calls } = sdkWith(async () => json(404, {}));
+    await sdk.images.deleteImagePath("john", "blog/a b#1?.png").catch(() => {});
     expect(new URL(calls[0]!.url).pathname).toBe(
-      "/api/v1/images/path/john/blog%2F..%2Fa.png",
+      "/api/v1/images/path/john/blog/a%20b%231%3F.png",
     );
   });
 });
@@ -213,6 +238,6 @@ describe("path parameters", () => {
 describe("SDK metadata", () => {
   it("reports the package version in the User-Agent", () => {
     expect(SDK_METADATA.sdkVersion).toBe(pkg.version);
-    expect(SDK_METADATA.userAgent).toContain(` ${pkg.version} `);
+    expect(SDK_METADATA.userAgent).toBe(`@img-src/sdk/${pkg.version} (typescript)`);
   });
 });

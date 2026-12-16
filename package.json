@@ -1,6 +1,6 @@
 {
   "name": "@img-src/sdk",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "author": "Taehun <taehun@taehun.dev> (https://github.com/Taehun)",
   "engines": {
     "node": ">=20"
@@ -41,16 +41,16 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.2.0",
-    "globals": "^17.4.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
     "tshy": "^4.1.4",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.76.0",
     "vite": "^8.4.4",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "repository": {
     "type": "git",

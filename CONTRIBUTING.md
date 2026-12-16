@@ -1,58 +1,48 @@
-# Contributing to img-src TypeScript SDK
+# Contributing to the img-src TypeScript SDK
 
-Thank you for your interest in contributing!
+Thank you for your interest in contributing.
 
-## How to Contribute
-
-### Bug Reports
+## Bug reports
 
 Open an issue with:
-- A clear and descriptive title
-- Steps to reproduce the issue
+
+- A clear, descriptive title
+- Steps to reproduce the problem
 - Expected and actual behavior
-- SDK version, Node.js version, and OS
-- Relevant code snippets or error messages
+- SDK version, runtime and version (e.g. Node.js 22), and OS
+- Relevant code and error messages
 
-You can collect environment info using:
-```bash
-npx envinfo --system --binaries --npmPackages
-```
+`npx envinfo --system --binaries --npmPackages` collects the environment details.
 
-### Feature Requests
+## Feature requests and API changes
 
-Open an issue describing:
-- The use case and problem you're trying to solve
-- Your proposed solution (if any)
+Open an issue in this repository. Describe the use case and, if you have one,
+the change you propose. This includes requests for new endpoints or parameters
+and reports of the SDK disagreeing with the API: the SDK is written by hand,
+not generated, so we track API changes here.
 
-### Documentation
+## Pull requests
 
-PRs for README and documentation improvements are welcome.
-
-### API Changes
-
-If you need new endpoints or parameters, please open an issue in the main API repository:
-https://github.com/img-src-io/api
+PRs for fixes, tests and documentation are welcome. Fill in
+`.github/PULL_REQUEST_TEMPLATE.md`, and add or update a test for any change in
+behavior.
 
 ## Development
 
 ```bash
-# Install dependencies
 npm install
-
-# Run type checking
-npm run type-check
-
-# Run linter
-npm run lint
-
-# Run tests
-npm test
+npm run build   # tshy: ESM and CommonJS output in dist/
+npm run lint    # ESLint, zero warnings allowed
+npm test        # Vitest; live E2E tests run only with IMGSRC_API_KEY set
 ```
+
+Tests fake only the HTTP layer: they pass an `HTTPClient` with a custom
+`fetcher` (see `test/helpers.ts`) and assert the request the SDK sends.
 
 ## Code of Conduct
 
 Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before contributing.
 
-## Questions?
+## Questions
 
-Feel free to open an issue or reach out at support@img-src.io.
+Open an issue or write to support@img-src.io.

@@ -1,521 +1,245 @@
 # @img-src/sdk
 
-Developer-friendly & type-safe Typescript SDK specifically catered to leverage *@img-src/sdk* API.
+TypeScript SDK for the [img-src](https://img-src.io) image API: upload images, organize them in folders, and serve them through the CDN in WebP, AVIF, JPEG, PNG or JXL with on-the-fly resizing.
 
 [![NPM Version](https://img.shields.io/npm/v/%40img-src%2Fsdk?style=for-the-badge&color=3b5bdb&labelColor=eff6ff)](https://www.npmjs.com/package/@img-src/sdk)
 [![License: MIT](https://img.shields.io/badge/LICENSE_//_MIT-3b5bdb?style=for-the-badge&labelColor=eff6ff)](https://opensource.org/licenses/MIT)
 
-<br /><br />
+## Contents
 
-<!-- Start Summary [summary] -->
-## Summary
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Authentication](#authentication)
+- [API reference](#api-reference)
+- [Uploading files](#uploading-files)
+- [Pagination](#pagination)
+- [Standalone functions](#standalone-functions)
+- [Errors](#errors)
+- [Retries and timeouts](#retries-and-timeouts)
+- [Server URL, HTTP client and debugging](#server-url-http-client-and-debugging)
 
-img-src API: Image processing and delivery API.
-
-A serverless image processing and delivery API built on Cloudflare Workers with parameter-driven image transformation and on-demand transcoding.
-
-## Features
-
-- **Image Upload**: Store original images in R2 with SHA256-based deduplication
-- **On-Demand Transformation**: Resize, crop, and convert images via URL parameters
-- **Format Conversion**: WebP, AVIF, JPEG, PNG output formats
-- **Path Organization**: Organize images into folders with multiple paths per image
-- **CDN Caching**: Automatic edge caching for transformed images
-
-## Authentication
-
-Authenticate using API Keys with `imgsrc_` prefix. Create your API key at https://img-src.io/settings
-
-## Rate Limiting
-
-- **Free Plan**: 100 requests/minute
-- **Pro Plan**: 500 requests/minute
-
-Rate limit headers are included in all responses.
-<!-- End Summary [summary] -->
-
-<!-- Start Table of Contents [toc] -->
-## Table of Contents
-<!-- $toc-max-depth=2 -->
-* [@img-src/sdk](#img-srcsdk)
-  * [Features](#features)
-  * [Authentication](#authentication)
-  * [Rate Limiting](#rate-limiting)
-  * [SDK Installation](#sdk-installation)
-  * [Requirements](#requirements)
-  * [SDK Example Usage](#sdk-example-usage)
-  * [Authentication](#authentication-1)
-  * [Available Resources and Operations](#available-resources-and-operations)
-  * [Standalone functions](#standalone-functions)
-  * [Pagination](#pagination)
-  * [File uploads](#file-uploads)
-  * [Retries](#retries)
-  * [Error Handling](#error-handling)
-  * [Server Selection](#server-selection)
-  * [Custom HTTP Client](#custom-http-client)
-  * [Debugging](#debugging)
-
-<!-- End Table of Contents [toc] -->
-
-<!-- Start SDK Installation [installation] -->
-## SDK Installation
-
-The SDK can be installed with either [npm](https://www.npmjs.com/), [pnpm](https://pnpm.io/), [bun](https://bun.sh/) or [yarn](https://classic.yarnpkg.com/en/) package managers.
-
-### NPM
+## Installation
 
 ```bash
 npm add @img-src/sdk
+# or: pnpm add @img-src/sdk / bun add @img-src/sdk / yarn add @img-src/sdk
 ```
 
-### PNPM
+The package ships ES modules and CommonJS. It runs on Node.js 20+, Bun, Deno and evergreen browsers; see [RUNTIMES.md](RUNTIMES.md).
 
-```bash
-pnpm add @img-src/sdk
-```
-
-### Bun
-
-```bash
-bun add @img-src/sdk
-```
-
-### Yarn
-
-```bash
-yarn add @img-src/sdk
-```
-
-> [!NOTE]
-> This package is published with CommonJS and ES Modules (ESM) support.
-<!-- End SDK Installation [installation] -->
-
-<!-- Start Requirements [requirements] -->
-## Requirements
-
-For supported JavaScript runtimes, please consult [RUNTIMES.md](RUNTIMES.md).
-<!-- End Requirements [requirements] -->
-
-<!-- Start SDK Example Usage [usage] -->
-## SDK Example Usage
-
-### Upload and Transform Images
+## Quick start
 
 ```typescript
-import { Imgsrc } from "@img-src/sdk";
 import { openAsBlob } from "node:fs";
+import { Imgsrc } from "@img-src/sdk";
 
-// Create API key at https://img-src.io/settings
-const client = new Imgsrc({
-  bearerAuth: process.env["IMGSRC_API_KEY"],
+const imgsrc = new Imgsrc({ bearerAuth: process.env["IMGSRC_API_KEY"] });
+
+// Stored at blog/2024/photo.jpg: targetPath is a folder, and the API
+// appends the file name.
+const { uploadResponse } = await imgsrc.images.uploadImage({
+  file: { fileName: "photo.jpg", content: await openAsBlob("./photo.jpg") },
+  targetPath: "blog/2024",
 });
+console.log(uploadResponse?.availableFormats.webp);
+// https://img-src.io/i/<username>/blog/2024/photo.webp
+// Add ?w=800&h=600&fit=cover&q=85 to resize on the fly.
 
-async function main() {
-  // Upload an image
-  const file = await openAsBlob("./photo.jpg");
-  const uploaded = await client.images.uploadImage({
-    file,
-    targetPath: "photos/2024",
-  });
-  console.log("Uploaded:", uploaded.url);
-
-  // Access with transformations via CDN
-  // https://img-src.io/i/{username}/photos/2024/photo.webp?w=800&h=600&fit=cover&q=85
-
-  // List images
-  const images = await client.images.listImages({ limit: 20 });
-  console.log(`Total: ${images.total} images`);
-}
-
-main();
+// List the images in that folder.
+const page = await imgsrc.images.listImages(20, undefined, "blog/2024");
+console.log(page.imageListResponse?.images.map((image) => image.paths));
 ```
-<!-- End SDK Example Usage [usage] -->
 
-<!-- Start Authentication [security] -->
+Every method resolves to an object with `httpMeta` (the `Request` and `Response`) and the parsed body under a named key, such as `uploadResponse` or `imageListResponse`. Field names are camelCase versions of the API's snake_case fields.
+
 ## Authentication
 
-### Per-Client Security Schemes
-
-This SDK supports the following security scheme globally:
-
-| Name         | Type | Scheme      |
-| ------------ | ---- | ----------- |
-| `bearerAuth` | http | HTTP Bearer |
-
-To authenticate with the API the `bearerAuth` parameter must be set when initializing the SDK client instance.
-
-Create your API key at [https://img-src.io/settings](https://img-src.io/settings).
+Create an API key with the `imgsrc_` prefix at https://img-src.io/settings and pass it as `bearerAuth`. It can also be a function that returns a promise of the key; the SDK calls it once per method call.
 
 ```typescript
-import { Imgsrc } from "@img-src/sdk";
-
-const client = new Imgsrc({
-  bearerAuth: process.env["IMGSRC_API_KEY"],
-});
-
-async function main() {
-  const images = await client.images.listImages({ limit: 10 });
-  console.log(images);
-}
-
-main();
+const imgsrc = new Imgsrc({ bearerAuth: async () => loadKeyFromVault() });
 ```
-<!-- End Authentication [security] -->
 
-<!-- Start Available Resources and Operations [operations] -->
-## Available Resources and Operations
+An API key has the `read` scope, the `write` scope or both. Reads (GET, and `createSignedUrl`) need `read`; uploads, updates and deletes need `write`. A key without the needed scope gets a 403.
 
-<details open>
-<summary>Available methods</summary>
+## API reference
 
-### [Images](docs/sdks/images/README.md)
+Arguments are positional, with an optional `RequestOptions` last. "Pro" marks operations that need the Pro plan; on the free plan they fail with 403.
 
-* [uploadImage](docs/sdks/images/README.md#uploadimage) - Upload image
-* [listImages](docs/sdks/images/README.md#listimages) - List images
-* [searchImages](docs/sdks/images/README.md#searchimages) - Search images
-* [getImage](docs/sdks/images/README.md#getimage) - Get image metadata
-* [deleteImage](docs/sdks/images/README.md#deleteimage) - Delete image
-* [createSignedUrl](docs/sdks/images/README.md#createsignedurl) - Create signed URL
-* [deleteImagePath](docs/sdks/images/README.md#deleteimagepath) - Delete image path
+### `imgsrc.images`
 
-### [Presets](docs/sdks/presets/README.md)
+| Method | HTTP | Arguments | Result key |
+| --- | --- | --- | --- |
+| `uploadImage` | `POST /api/v1/images` | `{ file, targetPath?, visibility? }` (see [Uploading files](#uploading-files)) | `uploadResponse` |
+| `listImages` | `GET /api/v1/images` | `limit?` (1-100, default 50), `offset?`, `path?` (folder, e.g. `"blog/2024"`) | `imageListResponse` |
+| `searchImages` | `GET /api/v1/images/search` | `q` (1-100 chars, matched against the original file name), `limit?` (1-100, default 20) | `searchResponse` |
+| `getImage` | `GET /api/v1/images/{id}` | `id` | `metadataResponse` |
+| `deleteImage` | `DELETE /api/v1/images/{id}` | `id`: deletes the image and all of its paths | `deleteResponse` |
+| `createSignedUrl` (Pro) | `POST /api/v1/images/{id}/signed-url` | `id`, `{ expiresInSeconds? }` (60-604800, default 3600) | `signedUrlResponse` |
+| `updateImageVisibility` (Pro to make private) | `PATCH /api/v1/images/{id}/visibility` | `id`, `{ visibility: "public" \| "private" }` | `updateVisibilityResponse` |
+| `deleteImagePath` | `DELETE /api/v1/images/path/{username}/{filepath}` | `username` (your own), `filepath` (e.g. `"blog/2024/photo.jpg"`). Removes one path; removing the last one deletes the image | `pathDeleteResponse` |
 
-* [listPresets](docs/sdks/presets/README.md#listpresets) - List presets
-* [createPreset](docs/sdks/presets/README.md#createpreset) - Create preset
-* [getPreset](docs/sdks/presets/README.md#getpreset) - Get preset
-* [updatePreset](docs/sdks/presets/README.md#updatepreset) - Update preset
-* [deletePreset](docs/sdks/presets/README.md#deletepreset) - Delete preset
+`listImages` returns the images directly inside `path` plus its subfolders (`folders`, with an image count each). Private images are served only through signed URLs; `listImages` includes an image's current signed URL as `activeSignedUrl`.
 
-### [Settings](docs/sdks/settings/README.md)
+### `imgsrc.presets` (Pro)
 
-* [getSettings](docs/sdks/settings/README.md#getsettings) - Get user settings
-* [updateSettings](docs/sdks/settings/README.md#updatesettings) - Update user settings
+A preset is a named set of transformation parameters, used in CDN URLs as `?p:name`.
 
-### [Usage](docs/sdks/usage/README.md)
+| Method | HTTP | Arguments | Result key |
+| --- | --- | --- | --- |
+| `listPresets` | `GET /api/v1/settings/presets` | | `listPresetsResponse` |
+| `createPreset` | `POST /api/v1/settings/presets` | `{ name, description?, params }` | `preset` |
+| `getPreset` | `GET /api/v1/settings/presets/{id}` | `id` | `preset` |
+| `updatePreset` | `PUT /api/v1/settings/presets/{id}` | `id`, `{ name?, description?, params? }` (`description: null` clears it) | `preset` |
+| `deletePreset` | `DELETE /api/v1/settings/presets/{name}` | `name`: the preset's **name**, not its ID | `deletePresetResponse` |
 
-* [getUsage](docs/sdks/usage/README.md#getusage) - Get usage statistics
+### `imgsrc.settings` and `imgsrc.usage`
 
-</details>
-<!-- End Available Resources and Operations [operations] -->
+| Method | HTTP | Arguments | Result key |
+| --- | --- | --- | --- |
+| `settings.getSettings` | `GET /api/v1/settings` | | `settingsResponse` |
+| `settings.updateSettings` | `PUT /api/v1/settings` | `{ deliveryFormats?, defaultQuality?, defaultFitMode?, defaultMaxWidth?, defaultMaxHeight?, theme?, language? }` (`null` clears a max width or height) | `settingsUpdateResponse` |
+| `usage.getUsage` | `GET /api/v1/usage` | | `usageResponse` |
 
-<!-- Start Standalone functions [standalone-funcs] -->
-## Standalone functions
+`getUsage` reports the plan, its limits (`null` means unlimited), and the uploads, API requests and transformations of the current billing period. `planStatus` is `active`, `cancelled`, `expired` or `none` (free plan). Bandwidth is not tracked yet and always reads 0.
 
-All the methods listed above are available as standalone functions. These
-functions are ideal for use in applications running in the browser, serverless
-runtimes or other environments where application bundle size is a primary
-concern. When using a bundler to build your application, all unused
-functionality will be either excluded from the final bundle or tree-shaken away.
+## Uploading files
 
-To read more about standalone functions, check [FUNCTIONS.md](./FUNCTIONS.md).
+`uploadImage` sends `multipart/form-data` with the fields `file`, `target_path` and `visibility`.
 
-<details>
+- `file` is a `File`, whose own name is used, or `{ fileName, content }` with `content` as a `Blob`, `ReadableStream`, `ArrayBuffer` or `Uint8Array`. A plain `Blob` (such as Node's `openAsBlob()` result) has no name, so wrap it as `{ fileName, content }`; the SDK refuses a nameless `Blob` instead of uploading it as `blob`.
+- `targetPath` is a folder. The API stores the image at `${targetPath}/${fileName}`; without `targetPath` it goes to the top level.
+- `visibility` is `"public"` (default) or `"private"` (Pro).
 
-<summary>Available standalone functions</summary>
+The API detects the format from the file's bytes and accepts files from 100 bytes to 5 MB. Uploading content you already uploaded, or a file name that already exists in the folder, fails with 409; the error's `existingImage` holds the image that is already there:
 
-- [`imagesCreateSignedUrl`](docs/sdks/images/README.md#createsignedurl) - Create signed URL
-- [`imagesDeleteImage`](docs/sdks/images/README.md#deleteimage) - Delete image
-- [`imagesDeleteImagePath`](docs/sdks/images/README.md#deleteimagepath) - Delete image path
-- [`imagesGetImage`](docs/sdks/images/README.md#getimage) - Get image metadata
-- [`imagesListImages`](docs/sdks/images/README.md#listimages) - List images
-- [`imagesSearchImages`](docs/sdks/images/README.md#searchimages) - Search images
-- [`imagesUploadImage`](docs/sdks/images/README.md#uploadimage) - Upload image
-- [`presetsCreatePreset`](docs/sdks/presets/README.md#createpreset) - Create preset
-- [`presetsDeletePreset`](docs/sdks/presets/README.md#deletepreset) - Delete preset
-- [`presetsGetPreset`](docs/sdks/presets/README.md#getpreset) - Get preset
-- [`presetsListPresets`](docs/sdks/presets/README.md#listpresets) - List presets
-- [`presetsUpdatePreset`](docs/sdks/presets/README.md#updatepreset) - Update preset
-- [`settingsGetSettings`](docs/sdks/settings/README.md#getsettings) - Get user settings
-- [`settingsUpdateSettings`](docs/sdks/settings/README.md#updatesettings) - Update user settings
-- [`usageGetUsage`](docs/sdks/usage/README.md#getusage) - Get usage statistics
+```typescript
+import { ErrorResponse } from "@img-src/sdk/models/errors";
 
-</details>
-<!-- End Standalone functions [standalone-funcs] -->
+try {
+  await imgsrc.images.uploadImage({ file, targetPath: "blog/2024" });
+} catch (err) {
+  if (err instanceof ErrorResponse && err.existingImage) {
+    console.log(err.error.code, err.existingImage.id); // DUPLICATE_IMAGE or PATH_CONFLICT
+  }
+}
+```
 
-<!-- Start Pagination [pagination] -->
 ## Pagination
 
-Some of the endpoints in this SDK support pagination. To use pagination, you
-make your SDK calls as usual, but the returned response object will also be an
-async iterable that can be consumed using the [`for await...of`][for-await-of]
-syntax.
-
-[for-await-of]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/for-await...of
-
-Here's an example of one such pagination call:
+`listImages` returns the first page, which is also an async iterable over all pages. Iteration stops when the API reports `has_more: false`.
 
 ```typescript
-import { Imgsrc } from "@img-src/sdk";
-
-const imgsrc = new Imgsrc({
-  bearerAuth: process.env["IMGSRC_API_KEY"],
-});
-
-async function run() {
-  const result = await imgsrc.images.listImages(50, 0, "blog/2024");
-
-  for await (const page of result) {
-    console.log(page);
+const pages = await imgsrc.images.listImages(50, undefined, "blog");
+for await (const page of pages) {
+  for (const image of page.imageListResponse?.images ?? []) {
+    console.log(image.id, image.paths);
   }
 }
-
-run();
-
 ```
-<!-- End Pagination [pagination] -->
 
-<!-- Start File uploads [file-upload] -->
-## File uploads
+## Standalone functions
 
-Certain SDK methods accept files as part of a multi-part request. It is possible and typically recommended to upload files as a stream rather than reading the entire contents into memory. This avoids excessive memory consumption and potentially crashing with out-of-memory errors when working with very large files. The following example demonstrates how to attach a file stream to a request.
+Every method is also a standalone function that takes an `ImgsrcCore` client and returns a `Result` instead of throwing. Bundlers can then drop the operations you don't use. See [FUNCTIONS.md](FUNCTIONS.md).
 
-> [!TIP]
->
-> Depending on your JavaScript runtime, there are convenient utilities that return a handle to a file without reading the entire contents into memory:
->
-> - **Node.js v20+:** Since v20, Node.js comes with a native `openAsBlob` function in [`node:fs`](https://nodejs.org/docs/latest-v20.x/api/fs.html#fsopenasblobpath-options).
-> - **Bun:** The native [`Bun.file`](https://bun.sh/docs/api/file-io#reading-files-bun-file) function produces a file handle that can be used for streaming file uploads.
-> - **Browsers:** All supported browsers return an instance to a [`File`](https://developer.mozilla.org/en-US/docs/Web/API/File) when reading the value from an `<input type="file">` element.
-> - **Node.js v18:** A file stream can be created using the `fileFrom` helper from [`fetch-blob/from.js`](https://www.npmjs.com/package/fetch-blob).
+| Class method | Standalone function |
+| --- | --- |
+| `images.uploadImage`, `listImages`, `searchImages`, `getImage`, `deleteImage`, `createSignedUrl`, `updateImageVisibility`, `deleteImagePath` | `imagesUploadImage`, `imagesListImages`, `imagesSearchImages`, `imagesGetImage`, `imagesDeleteImage`, `imagesCreateSignedUrl`, `imagesUpdateImageVisibility`, `imagesDeleteImagePath` |
+| `presets.listPresets`, `createPreset`, `getPreset`, `updatePreset`, `deletePreset` | `presetsListPresets`, `presetsCreatePreset`, `presetsGetPreset`, `presetsUpdatePreset`, `presetsDeletePreset` |
+| `settings.getSettings`, `updateSettings` | `settingsGetSettings`, `settingsUpdateSettings` |
+| `usage.getUsage` | `usageGetUsage` |
 
 ```typescript
-import { Imgsrc } from "@img-src/sdk";
+import { ImgsrcCore } from "@img-src/sdk/core.js";
+import { imagesGetImage } from "@img-src/sdk/funcs/imagesGetImage.js";
 
-const imgsrc = new Imgsrc({
-  bearerAuth: process.env["IMGSRC_API_KEY"],
-});
-
-async function run() {
-  const result = await imgsrc.images.uploadImage({
-    targetPath: "blog/2024",
-  });
-
-  console.log(result);
+const core = new ImgsrcCore({ bearerAuth: process.env["IMGSRC_API_KEY"] });
+const res = await imagesGetImage(core, "abcdef1234567890");
+if (res.ok) {
+  console.log(res.value.metadataResponse?.urls.webp);
+} else {
+  console.error(res.error); // typed as APIError
 }
-
-run();
-
-```
-<!-- End File uploads [file-upload] -->
-
-<!-- Start Retries [retries] -->
-## Retries
-
-Some of the endpoints in this SDK support retries.  If you use the SDK without any configuration, it will fall back to the default retry strategy provided by the API.  However, the default retry strategy can be overridden on a per-operation basis, or across the entire SDK.
-
-To change the default retry strategy for a single API call, simply provide a retryConfig object to the call:
-```typescript
-import { Imgsrc } from "@img-src/sdk";
-
-const imgsrc = new Imgsrc({
-  bearerAuth: process.env["IMGSRC_API_KEY"],
-});
-
-async function run() {
-  const result = await imgsrc.settings.getSettings({
-    retries: {
-      strategy: "backoff",
-      backoff: {
-        initialInterval: 1,
-        maxInterval: 50,
-        exponent: 1.1,
-        maxElapsedTime: 100,
-      },
-      retryConnectionErrors: false,
-    },
-  });
-
-  console.log(result);
-}
-
-run();
-
 ```
 
-If you'd like to override the default retry strategy for all operations that support retries, you can provide a retryConfig at SDK initialization:
+## Errors
+
+Class methods throw; standalone functions return the same errors as `Result.error` (type `APIError` from `@img-src/sdk/models/errors`).
+
+| Error | When |
+| --- | --- |
+| `ErrorResponse` | The API answered with its error shape `{ error: { code, message, status } }`, for any 4xx or 5xx status. `error.code` is a string such as `NOT_FOUND`, `FORBIDDEN`, `PRO_REQUIRED`, `VALIDATION_ERROR`, `RATE_LIMIT_EXCEEDED` or `DUPLICATE_IMAGE`. A `VALIDATION_ERROR` lists the failed fields in `error.details`; a `RATE_LIMIT_EXCEEDED` carries `error.retryAfter` (Unix seconds); a 409 from upload carries `existingImage`. |
+| `ImgsrcDefaultError` | Any other non-success response, such as a proxy's HTML error page. Its message includes the status and body. |
+| `ResponseValidationError` | A success response did not match the expected shape. `error.pretty()` explains what differed. |
+| `SDKValidationError` | An argument was invalid, so no request was sent. |
+| `ConnectionError`, `RequestTimeoutError`, `RequestAbortedError`, `InvalidRequestError`, `UnexpectedClientError` | The request could not be made or did not finish. |
+
+All HTTP errors extend `ImgsrcError` and expose `httpMeta.request`, `httpMeta.response` and `httpMeta.body`. `httpMeta.request` is a copy without the `Authorization` header, so logging it does not leak the key.
+
 ```typescript
-import { Imgsrc } from "@img-src/sdk";
-
-const imgsrc = new Imgsrc({
-  retryConfig: {
-    strategy: "backoff",
-    backoff: {
-      initialInterval: 1,
-      maxInterval: 50,
-      exponent: 1.1,
-      maxElapsedTime: 100,
-    },
-    retryConnectionErrors: false,
-  },
-  bearerAuth: process.env["IMGSRC_API_KEY"],
-});
-
-async function run() {
-  const result = await imgsrc.settings.getSettings();
-
-  console.log(result);
-}
-
-run();
-
-```
-<!-- End Retries [retries] -->
-
-<!-- Start Error Handling [errors] -->
-## Error Handling
-
-[`ImgsrcError`](./src/models/errors/imgsrcerror.ts) is the base class for all HTTP error responses. It has the following properties:
-
-| Property                  | Type       | Description                                                                             |
-| ------------------------- | ---------- | --------------------------------------------------------------------------------------- |
-| `error.message`           | `string`   | Error message                                                                           |
-| `error.httpMeta.response` | `Response` | HTTP response. Access to headers and more.                                              |
-| `error.httpMeta.request`  | `Request`  | HTTP request. Access to headers and more.                                               |
-| `error.data$`             |            | Optional. Some errors may contain structured data. [See Error Classes](#error-classes). |
-
-### Example
-```typescript
-import { Imgsrc } from "@img-src/sdk";
 import * as errors from "@img-src/sdk/models/errors";
 
-const imgsrc = new Imgsrc({
-  bearerAuth: process.env["IMGSRC_API_KEY"],
-});
-
-async function run() {
-  try {
-    const result = await imgsrc.settings.getSettings();
-
-    console.log(result);
-  } catch (error) {
-    // The base class for HTTP error responses
-    if (error instanceof errors.ImgsrcError) {
-      console.log(error.message);
-      console.log(error.httpMeta.response.status);
-      console.log(error.httpMeta.response.headers);
-      console.log(error.httpMeta.request);
-
-      // Depending on the method different errors may be thrown
-      if (error instanceof errors.ErrorResponse) {
-        console.log(error.data$.error); // components.ErrorDetail
-      }
-    }
+try {
+  await imgsrc.images.getImage("abcdef1234567890");
+} catch (err) {
+  if (err instanceof errors.ErrorResponse) {
+    console.log(err.httpMeta.response.status, err.error.code, err.error.message);
   }
 }
-
-run();
-
 ```
 
-### Error Classes
-**Primary errors:**
-* [`ImgsrcError`](./src/models/errors/imgsrcerror.ts): The base class for HTTP error responses.
-  * [`ErrorResponse`](./src/models/errors/errorresponse.ts): Generic error.
+### Rate limits
 
-<details><summary>Less common errors (6)</summary>
+The free plan allows 100 requests per minute and Pro 500. Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, readable from `httpMeta.response.headers`. Past the limit the API answers 429 with a `Retry-After` header, which the retry policy below honors.
 
-<br />
+## Retries and timeouts
 
-**Network errors:**
-* [`ConnectionError`](./src/models/errors/httpclienterrors.ts): HTTP client was unable to make a request to a server.
-* [`RequestTimeoutError`](./src/models/errors/httpclienterrors.ts): HTTP request timed out due to an AbortSignal signal.
-* [`RequestAbortedError`](./src/models/errors/httpclienterrors.ts): HTTP request was aborted by the client.
-* [`InvalidRequestError`](./src/models/errors/httpclienterrors.ts): Any input used to create a request is invalid.
-* [`UnexpectedClientError`](./src/models/errors/httpclienterrors.ts): Unrecognised or unexpected error.
+Retries are off by default. Turn them on for the client or for one call; the SDK then retries responses with status 429, 500, 502, 503 or 504 (`retryCodes` changes the list) and, with `retryConnectionErrors`, network errors and timeouts.
 
-**Inherit from [`ImgsrcError`](./src/models/errors/imgsrcerror.ts)**:
-* [`ResponseValidationError`](./src/models/errors/responsevalidationerror.ts): Type mismatch between the data returned from the server and the structure expected by the SDK. See `error.rawValue` for the raw value and `error.pretty()` for a nicely formatted multi-line string.
-
-</details>
-<!-- End Error Handling [errors] -->
-
-<!-- Start Server Selection [server] -->
-## Server Selection
-
-### Override Server URL Per-Client
-
-The default server can be overridden globally by passing a URL to the `serverURL: string` optional parameter when initializing the SDK client instance. For example:
 ```typescript
-import { Imgsrc } from "@img-src/sdk";
-
 const imgsrc = new Imgsrc({
-  serverURL: "https://api.img-src.io",
   bearerAuth: process.env["IMGSRC_API_KEY"],
+  timeoutMs: 10_000, // per attempt
+  retryConfig: {
+    strategy: "backoff",
+    backoff: { initialInterval: 500, maxInterval: 30_000, exponent: 1.5, maxElapsedTime: 120_000 },
+    retryConnectionErrors: true,
+  },
 });
 
-async function run() {
-  const result = await imgsrc.settings.getSettings();
-
-  console.log(result);
-}
-
-run();
-
+// Per call: options are the last argument.
+await imgsrc.usage.getUsage({ retries: { strategy: "none" }, timeoutMs: 2_000 });
 ```
-<!-- End Server Selection [server] -->
 
-<!-- Start Custom HTTP Client [http-client] -->
-## Custom HTTP Client
+`timeoutMs` applies to each attempt. Passing your own `signal` in the options replaces it.
 
-The TypeScript SDK makes API calls using an `HTTPClient` that wraps the native
-[Fetch API](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API). This
-client is a thin wrapper around `fetch` and provides the ability to attach hooks
-around the request lifecycle that can be used to modify the request or handle
-errors and response.
+## Server URL, HTTP client and debugging
 
-The `HTTPClient` constructor takes an optional `fetcher` argument that can be
-used to integrate a third-party HTTP client or when writing tests to mock out
-the HTTP client and feed in fixtures.
+`serverURL` overrides the default `https://api.img-src.io`, for the client or for one call.
 
-The following example shows how to use the `"beforeRequest"` hook to to add a
-custom header and a timeout to requests and how to use the `"requestError"` hook
-to log errors:
+`httpClient` takes an `HTTPClient`, which wraps `fetch`. Give it a `fetcher` to use another HTTP library or to fake responses in tests, and add hooks around each request:
 
 ```typescript
 import { Imgsrc } from "@img-src/sdk";
-import { HTTPClient } from "@img-src/sdk/lib/http";
+import { HTTPClient } from "@img-src/sdk/lib/http.js";
 
-const httpClient = new HTTPClient({
-  // fetcher takes a function that has the same signature as native `fetch`.
-  fetcher: (request) => {
-    return fetch(request);
-  }
-});
-
+const httpClient = new HTTPClient({ fetcher: (request) => fetch(request) });
 httpClient.addHook("beforeRequest", (request) => {
-  const nextRequest = new Request(request, {
-    signal: request.signal || AbortSignal.timeout(5000)
-  });
-
-  nextRequest.headers.set("x-custom-header", "custom value");
-
-  return nextRequest;
+  request.headers.set("x-request-source", "my-app");
 });
-
 httpClient.addHook("requestError", (error, request) => {
-  console.group("Request Error");
-  console.log("Reason:", `${error}`);
-  console.log("Endpoint:", `${request.method} ${request.url}`);
-  console.groupEnd();
+  console.error(`${request.method} ${request.url} failed:`, error);
 });
 
-const sdk = new Imgsrc({ httpClient: httpClient });
+const imgsrc = new Imgsrc({ bearerAuth: process.env["IMGSRC_API_KEY"], httpClient });
 ```
-<!-- End Custom HTTP Client [http-client] -->
 
-<!-- Start Debugging [debug] -->
-## Debugging
+`debugLogger: console` logs every request and response. Credential headers print as `[REDACTED]`, but bodies and URLs are logged as they are, so keep it out of production.
 
-You can setup your SDK to emit debug logs for SDK requests and responses.
+## Contributing
 
-You can pass a logger that matches `console`'s interface as an SDK option.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report API problems and request new endpoints in this repository's issues.
 
-> [!WARNING]
-> Beware that debug logging will reveal secrets, like API tokens in headers, in log messages printed to a console or files. It's recommended to use this feature only during local development and not in production.
+## License
 
-```typescript
-import { Imgsrc } from "@img-src/sdk";
-
-const sdk = new Imgsrc({ debugLogger: console });
-```
-<!-- End Debugging [debug] -->
+MIT

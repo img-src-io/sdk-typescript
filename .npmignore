@@ -1,7 +1,6 @@
 **/*
 !/FUNCTIONS.md
 !/RUNTIMES.md
-!/REACT_QUERY.md
 !/**/*.ts
 !/**/*.js
 !/**/*.mjs
@@ -9,7 +8,8 @@
 !/**/*.map
 
 /eslint.config.mjs
-/cjs
+/vitest.config.ts
+/test
+/examples
 /.tshy
 /.tshy-*
-/__tests__

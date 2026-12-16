@@ -126,10 +126,11 @@ describe.skipIf(!API_KEY)("SDK E2E Integration", () => {
         fileName: `sdk-test-${Date.now()}.png`,
         content: png,
       },
-      targetPath: "sdk-test/test-image.png",
+      // A folder: the API appends the file name.
+      targetPath: "sdk-test",
     });
-    // Upload returns 200 (duplicate) or 201 (new)
-    expect([200, 201]).toContain(res.httpMeta.response.status);
+    // makeUniquePng() makes each upload new; a duplicate would be a 409.
+    expect(res.httpMeta.response.status).toBe(201);
     const upload = res.uploadResponse!;
     uploadedImageId = upload.id;
     expect(upload.id).toBeTruthy();
@@ -146,7 +147,7 @@ describe.skipIf(!API_KEY)("SDK E2E Integration", () => {
 
   it("images.listImages()", async () => {
     // PageIterator: first page data is on the returned object itself
-    const firstPage = await sdk.images.listImages(5);
+    const firstPage = await sdk.images.listImages(5, undefined, "sdk-test");
     expect(firstPage.httpMeta.response.status).toBe(200);
     const list = firstPage.imageListResponse!;
     expect(list.images.length).toBeGreaterThan(0);
