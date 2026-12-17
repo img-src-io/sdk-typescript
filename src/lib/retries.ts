@@ -144,8 +144,7 @@ function isRetryableResponse(
   const actual = `${res.status}`;
   // Only the rate limiter's 429 says when to come back, and it answers before
   // any handler runs. A 429 without Retry-After gives no time to wait for:
-  // the monthly upload limit (LIMIT_EXCEEDED) does not lift by waiting, and
-  // the signed URL limit (RATE_LIMITED) does not say when it resets.
+  // the monthly upload limit (LIMIT_EXCEEDED) does not lift by waiting.
   const rateLimited = res.status === 429 && res.headers.has("retry-after");
   if (res.status === 429 && !rateLimited) {
     return false;
