@@ -89,11 +89,11 @@ The SDK uses **Vitest** for testing. Test infrastructure includes:
 ### Test Categories
 
 - **Request contract tests** (`test/sdk/operations.test.ts`): one per operation. Each fakes only `fetch` and asserts the method, path, query and body/form fields the SDK sends, then parses a response shaped like the API's (optional keys omitted). Extend it when an operation changes.
-- **Client behavior tests** (`test/sdk/client.test.ts`): credentials redaction, timeouts with retries, path-segment checks, User-Agent version.
+- **Client behavior tests** (`test/sdk/client.test.ts`): credentials redaction, per-attempt timeouts, retries (Retry-After, maxInterval cap, maxElapsedTime bound, abort during a backoff), connection errors, server URL and headers, HTTPClient hooks, path-segment checks, User-Agent version. Timer tests run on vitest's fake clock (`settle()` runs it until the call is done), so no test waits in real time; keep it that way.
 - **Component Schema Tests** (`test/components/`): parse model types directly.
 - **Integration Tests** (`test/integration/sdk-e2e.test.ts`): E2E tests against the live API (not run in CI)
 
-`test/helpers.ts` has `sdkWith(fetcher)`, which returns an SDK whose `HTTPClient` records each request.
+`test/helpers.ts` has `sdkWith(fetcher)`, which returns an SDK whose `HTTPClient` records each request, and the upload response fixture shared by the operation and retry tests.
 
 ### Running Tests
 
@@ -103,7 +103,7 @@ IMGSRC_API_KEY=xxx npm test                 # Run all tests including E2E
 npm test -- test/integration/sdk-e2e.test.ts  # Run E2E tests only
 ```
 
-E2E integration tests require a live API key and are skipped automatically when `IMGSRC_API_KEY` is not set (via `describe.skipIf`). They are not run in CI.
+E2E integration tests require a live API key and are skipped automatically when `IMGSRC_API_KEY` is not set (via `describe.skipIf`). They are not run in CI. Each API call takes about a second, so the suite runs its three independent groups (settings and usage, image lifecycle, preset lifecycle) concurrently, keeps the tests inside a group in order with `{ concurrent: false }`, and deletes what each group created in `afterAll`. A 403 on a Pro-only call is reported as a skipped test.
 
 ### Test Configuration
 

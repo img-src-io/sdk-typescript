@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { imagesListImages } from "../../src/funcs/imagesListImages.js";
 import { imagesUploadImage } from "../../src/funcs/imagesUploadImage.js";
 import { presetsListPresets } from "../../src/funcs/presetsListPresets.js";
 import { usageGetUsage } from "../../src/funcs/usageGetUsage.js";
@@ -7,37 +8,15 @@ import type { UploadImageRequestBody } from "../../src/models/operations/uploadi
 import {
   ErrorResponse,
   ImgsrcDefaultError,
+  ResponseValidationError,
   SDKValidationError,
 } from "../../src/models/errors/index.js";
-import { json, sdkWith } from "../helpers.js";
+import type { Imgsrc } from "../../src/index.js";
+import { formats, ID, json, links, sdkWith, uploaded } from "../helpers.js";
 
 // Each test checks the request the SDK puts on the wire and parses a response
 // shaped like the API's: optional keys omitted, never null.
 
-const ID = "abcdef1234567890";
-
-const links = { self: `/api/v1/images/${ID}`, delete: `/api/v1/images/${ID}` };
-const formats = {
-  webp: "https://img-src.io/i/john/blog/2024/photo.webp",
-  avif: "https://img-src.io/i/john/blog/2024/photo.avif",
-  jpeg: "https://img-src.io/i/john/blog/2024/photo.jpg",
-  png: "https://img-src.io/i/john/blog/2024/photo.png",
-  jxl: "https://img-src.io/i/john/blog/2024/photo.jxl",
-};
-// The upload response has no `dimensions`: the API does not send it.
-const uploaded = {
-  id: ID,
-  hash: "f".repeat(64),
-  url: "/john/blog/2024/photo.png",
-  paths: ["blog/2024/photo.png"],
-  is_new: true,
-  size: 2048,
-  format: "png",
-  available_formats: formats,
-  uploaded_at: "2026-12-01T00:00:00.000Z",
-  visibility: "private",
-  _links: links,
-};
 const preset = {
   id: "preset_abc123",
   name: "thumbnail",
@@ -120,6 +99,25 @@ describe("images.uploadImage", () => {
     await sdk.images.uploadImage({ file: { fileName: "a.jpg", content } });
     const file = (await calls[0]!.formData()).get("file") as File;
     expect([file.name, file.type, file.size]).toEqual(["a.jpg", "image/jpeg", 3]);
+  });
+
+  it.each([
+    ["an ArrayBuffer", () => new Uint8Array([1, 2, 3]).buffer],
+    ["a Blob", () => new Blob([new Uint8Array([1, 2, 3])])],
+  ])("reads %s into the file part", async (_label, content) => {
+    const { sdk, calls } = sdkWith(async () => json(201, uploaded));
+    await sdk.images.uploadImage({ file: { fileName: "a.webp", content: content() } });
+    const file = (await calls[0]!.formData()).get("file") as File;
+    expect([file.name, file.type]).toEqual(["a.webp", "image/webp"]);
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it("sends an unknown extension as application/octet-stream", async () => {
+    // The API detects the format from the bytes, so the type is only a hint.
+    const { sdk, calls } = sdkWith(async () => json(201, uploaded));
+    await sdk.images.uploadImage({ file: { fileName: "scan.heic", content: new Uint8Array([1]) } });
+    const file = (await calls[0]!.formData()).get("file") as File;
+    expect([file.name, file.type]).toEqual(["scan.heic", "application/octet-stream"]);
   });
 
   it("leaves out target_path and visibility when they are null", async () => {
@@ -243,6 +241,55 @@ describe("images.listImages", () => {
     expect(res.next()).toBeNull();
     expect(calls).toHaveLength(1);
   });
+
+  it("stops on an empty page even when has_more is true", async () => {
+    const { sdk, calls } = sdkWith(async () => json(200, page(0, 0, true)));
+    const seen = [];
+    for await (const p of await sdk.images.listImages(2)) seen.push(p);
+    expect(seen).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("fetches the next page with next()", async () => {
+    const { sdk, calls } = sdkWith(async (req) => {
+      const offset = Number(new URL(req.url).searchParams.get("offset") ?? 0);
+      return json(200, page(offset, 2, offset === 0));
+    });
+    const first = await sdk.images.listImages(2);
+    const second = await first.next()!;
+    expect(second.imageListResponse!.offset).toBe(2);
+    expect(second.next()).toBeNull();
+    expect(sent(calls, 1).query).toEqual({ limit: "2", offset: "2" });
+  });
+
+  it("raises a later page's error after yielding the pages before it", async () => {
+    const { sdk } = sdkWith(async (req) =>
+      new URL(req.url).searchParams.has("offset")
+        ? json(500, { error: { code: "INTERNAL_ERROR", message: "boom", status: 500 } })
+        : json(200, page(0, 2, true)),
+    );
+    const seen: number[] = [];
+    const err = await (async () => {
+      for await (const p of await sdk.images.listImages(2)) {
+        seen.push(p.imageListResponse!.offset);
+      }
+    })().catch((e: unknown) => e);
+    expect(seen).toEqual([0]);
+    expect(err).toBeInstanceOf(ErrorResponse);
+    expect((err as ErrorResponse).error.code).toBe("INTERNAL_ERROR");
+  });
+
+  it("returns a later page's error as a Result from the standalone function", async () => {
+    const { sdk } = sdkWith(async (req) =>
+      new URL(req.url).searchParams.has("offset")
+        ? json(500, { error: { code: "INTERNAL_ERROR", message: "boom", status: 500 } })
+        : json(200, page(0, 2, true)),
+    );
+    const results = [];
+    for await (const r of await imagesListImages(sdk, 2)) results.push(r);
+    expect(results.map((r) => r.ok)).toEqual([true, false]);
+    expect(results[1]!.error).toBeInstanceOf(ErrorResponse);
+  });
 });
 
 describe("other image operations", () => {
@@ -257,6 +304,16 @@ describe("other image operations", () => {
       query: { q: "cat", limit: "5" },
     });
     expect(res.searchResponse!.query).toBe("cat");
+  });
+
+  it("searchImages form-encodes the query text", async () => {
+    const { sdk, calls } = sdkWith(async () =>
+      json(200, { results: [], total: 0, query: "a+b & c/고양이" }),
+    );
+    await sdk.images.searchImages("a+b & c/고양이");
+    const url = new URL(calls[0]!.url);
+    expect(url.search).toBe("?q=a%2Bb+%26+c%2F%EA%B3%A0%EC%96%91%EC%9D%B4");
+    expect(url.searchParams.get("q")).toBe("a+b & c/고양이");
   });
 
   it("getImage parses metadata without the optional dimensions", async () => {
@@ -465,6 +522,67 @@ describe("settings and usage", () => {
     expect(usage.planStatus).toBe(PlanStatus.Cancelled);
     expect(usage.subscriptionEndsAt).toBe(1767225600);
     expect(usage.planLimits.maxUploadsPerMonth).toBeNull();
+
+    // The class method sends the same request and returns the same body.
+    const viaClass = await sdk.usage.getUsage();
+    expect(sent(calls, 1)).toMatchObject({ method: "GET", path: "/api/v1/usage" });
+    expect(viaClass.usageResponse).toEqual(usage);
+  });
+});
+
+describe("path parameter encoding", () => {
+  const raw = "a/b c?#%";
+  const enc = "a%2Fb%20c%3F%23%25";
+  it.each<[string, (s: Imgsrc) => Promise<unknown>, string]>([
+    ["getImage", (s) => s.images.getImage(raw), `/api/v1/images/${enc}`],
+    ["deleteImage", (s) => s.images.deleteImage(raw), `/api/v1/images/${enc}`],
+    ["createSignedUrl", (s) => s.images.createSignedUrl(raw), `/api/v1/images/${enc}/signed-url`],
+    [
+      "updateImageVisibility",
+      (s) => s.images.updateImageVisibility(raw, { visibility: "public" }),
+      `/api/v1/images/${enc}/visibility`,
+    ],
+    ["getPreset", (s) => s.presets.getPreset(raw), `/api/v1/settings/presets/${enc}`],
+    ["updatePreset", (s) => s.presets.updatePreset(raw, {}), `/api/v1/settings/presets/${enc}`],
+    ["deletePreset", (s) => s.presets.deletePreset(raw), `/api/v1/settings/presets/${enc}`],
+    [
+      "deleteImagePath username",
+      (s) => s.images.deleteImagePath(raw, "a.png"),
+      `/api/v1/images/path/${enc}/a.png`,
+    ],
+  ])("%s sends the parameter as one encoded segment", async (_op, call, path) => {
+    const { sdk, calls } = sdkWith(async () => json(404, {}));
+    await call(sdk).catch(() => {});
+    expect(new URL(calls[0]!.url).pathname).toBe(path);
+  });
+
+  it("deleteImagePath encodes non-ASCII file names segment by segment", async () => {
+    const { sdk, calls } = sdkWith(async () => json(404, {}));
+    await sdk.images.deleteImagePath("john", "여행/사진 1.png").catch(() => {});
+    expect(new URL(calls[0]!.url).pathname).toBe(
+      "/api/v1/images/path/john/%EC%97%AC%ED%96%89/%EC%82%AC%EC%A7%84%201.png",
+    );
+  });
+});
+
+describe("input validation", () => {
+  it.each<[string, (s: Imgsrc) => Promise<unknown>]>([
+    [
+      "an unknown visibility",
+      (s) => s.images.updateImageVisibility(ID, { visibility: "secret" as "public" }),
+    ],
+    [
+      "a fractional expiresInSeconds",
+      (s) => s.images.createSignedUrl(ID, { expiresInSeconds: 1.5 }),
+    ],
+    [
+      "a preset without a name",
+      (s) => s.presets.createPreset({ params: {} } as unknown as { name: string; params: {} }),
+    ],
+  ])("refuses %s before sending", async (_label, call) => {
+    const { sdk, calls } = sdkWith(async () => json(200, {}));
+    await expect(call(sdk)).rejects.toBeInstanceOf(SDKValidationError);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -545,6 +663,30 @@ describe("error responses", () => {
     const res = await usageGetUsage(sdk);
     expect(res.ok).toBe(false);
     expect(res.error).toBeInstanceOf(ImgsrcDefaultError);
+  });
+
+  it("reports a JSON error body of another shape as ImgsrcDefaultError", async () => {
+    const err = (await errorFor(json(500, { message: "Internal Server Error" }))) as ImgsrcDefaultError;
+    expect(err).toBeInstanceOf(ImgsrcDefaultError);
+    expect(err.message).toContain("API error occurred");
+    expect(err.httpMeta.body).toBe(JSON.stringify({ message: "Internal Server Error" }));
+  });
+
+  it("reports a success body of the wrong shape as ResponseValidationError", async () => {
+    const err = (await errorFor(json(200, { id: ID }))) as ResponseValidationError;
+    expect(err).toBeInstanceOf(ResponseValidationError);
+    expect(err.rawValue).toEqual({ id: ID });
+    expect(err.httpMeta.response.status).toBe(200);
+  });
+
+  it("reports a 2xx other than the operation's status as ImgsrcDefaultError", async () => {
+    // uploadImage succeeds with 201; a 200 means something else answered.
+    const { sdk } = sdkWith(async () => json(200, uploaded));
+    const res = await imagesUploadImage(sdk, {
+      file: { fileName: "a.png", content: new Uint8Array([1]) },
+    });
+    expect(res.error).toBeInstanceOf(ImgsrcDefaultError);
+    expect((res.error as ImgsrcDefaultError).message).toContain("Unexpected Status");
   });
 });
 

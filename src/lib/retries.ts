@@ -70,6 +70,8 @@ export async function retry(
   options: {
     config: RetryConfig;
     statusCodes: string[];
+    /** Ends the wait between attempts: the retry rejects with its reason. */
+    signal?: AbortSignal | undefined;
   },
 ): Promise<Response> {
   switch (options.config.strategy) {
@@ -80,6 +82,7 @@ export async function retry(
           retryConnectionErrors: !!options.config.retryConnectionErrors,
         }),
         options.config.backoff ?? defaultBackoff,
+        options.signal,
       );
     default:
       return await fetchFn();
@@ -148,6 +151,7 @@ function isRetryableResponse(res: Response, statusCodes: string[]): boolean {
 async function retryBackoff(
   fn: () => Promise<Response>,
   strategy: BackoffStrategy,
+  signal?: AbortSignal,
 ): Promise<Response> {
   const { maxElapsedTime, initialInterval, exponent, maxInterval } = strategy;
 
@@ -183,7 +187,7 @@ async function retryBackoff(
 
       const d = Math.min(retryInterval, maxInterval);
 
-      await delay(d);
+      await delay(d, signal);
       x++;
     }
   }
@@ -209,6 +213,22 @@ function retryIntervalFromResponse(res: Response): number {
   return 0;
 }
 
-async function delay(delay: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, delay));
+// A caller who aborts during the wait (up to maxInterval, or a Retry-After)
+// gets the abort now, not when the next attempt starts.
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }

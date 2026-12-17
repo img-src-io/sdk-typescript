@@ -32,3 +32,29 @@ export const json = (
     status,
     headers: { "content-type": "application/json", ...headers },
   });
+
+// An upload response shaped like the API's (no `dimensions`, which the API
+// does not send), shared by the operation and retry tests.
+export const ID = "abcdef1234567890";
+
+export const links = { self: `/api/v1/images/${ID}`, delete: `/api/v1/images/${ID}` };
+export const formats = {
+  webp: "https://img-src.io/i/john/blog/2024/photo.webp",
+  avif: "https://img-src.io/i/john/blog/2024/photo.avif",
+  jpeg: "https://img-src.io/i/john/blog/2024/photo.jpg",
+  png: "https://img-src.io/i/john/blog/2024/photo.png",
+  jxl: "https://img-src.io/i/john/blog/2024/photo.jxl",
+};
+export const uploaded = {
+  id: ID,
+  hash: "f".repeat(64),
+  url: "/john/blog/2024/photo.png",
+  paths: ["blog/2024/photo.png"],
+  is_new: true,
+  size: 2048,
+  format: "png",
+  available_formats: formats,
+  uploaded_at: "2026-12-01T00:00:00.000Z",
+  visibility: "private",
+  _links: links,
+};

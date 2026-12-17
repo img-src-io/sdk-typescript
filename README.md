@@ -211,7 +211,7 @@ const imgsrc = new Imgsrc({
 await imgsrc.usage.getUsage({ retries: { strategy: "none" }, timeoutMs: 2_000 });
 ```
 
-`timeoutMs` applies to each attempt. Passing your own `signal` in the options replaces it.
+`timeoutMs` applies to each attempt. Passing your own `signal` in the options replaces it. Between attempts the SDK waits for the `Retry-After` header, capped at `maxInterval`; without one it backs off exponentially. Aborting your `signal` during that wait ends the call at once with `RequestAbortedError`. After `maxElapsedTime` the last error response is returned.
 
 ## Server URL, HTTP client and debugging
 
