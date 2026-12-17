@@ -226,6 +226,36 @@ export function isConnectionError(err: unknown): boolean {
   return isBrowserErr || isNodeErr || isGenericErr || isBunErr;
 }
 
+// Error codes Node's fetch (undici) reports, in the error's `cause`, when it
+// never made a connection, so the request cannot have reached the server.
+const connectFailureCodes = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/**
+ * Whether `err` is a connection error from before the request was sent. Only
+ * runtimes that report the cause can tell; elsewhere this is false.
+ */
+export function isConnectFailure(err: unknown): boolean {
+  if (!isConnectionError(err)) {
+    return false;
+  }
+  let e: unknown = err;
+  for (let depth = 0; depth < 4 && typeof e === "object" && e != null; depth++) {
+    const code = "code" in e ? e.code : undefined;
+    if (typeof code === "string" && connectFailureCodes.has(code)) {
+      return true;
+    }
+    e = "cause" in e ? e.cause : undefined;
+  }
+  return false;
+}
+
 /**
  * Uses various heurisitics to determine if an error is a timeout error.
  */

@@ -66,7 +66,10 @@ async function uploadForm(
           + "pass a File or { fileName, content }",
       );
     }
-    blob = file;
+    // FormData sends a typeless Blob as application/octet-stream, which the
+    // API would store as the image's mime_type.
+    const type = file.type || getContentTypeFromFileName(name);
+    blob = type && type !== file.type ? file.slice(0, file.size, type) : file;
     fileName = name;
   } else if (file != null && typeof file.fileName === "string" && file.fileName) {
     fileName = file.fileName;

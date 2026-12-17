@@ -34,5 +34,8 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Type-check tests
+        run: npm run type-check:test
+
       - name: Unit tests
         run: npm test

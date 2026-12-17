@@ -111,7 +111,7 @@ A preset is a named set of transformation parameters, used in CDN URLs as `?p:na
 - `targetPath` is a folder. The API stores the image at `${targetPath}/${fileName}`; without `targetPath` it goes to the top level.
 - `visibility` is `"public"` (default) or `"private"` (Pro).
 
-The API detects the format from the file's bytes and accepts files from 100 bytes to 5 MB. Uploading content you already uploaded, or a file name that already exists in the folder, fails with 409; the error's `existingImage` holds the image that is already there:
+The API detects the format from the file's bytes and accepts files from 100 bytes to 5 MB. It stores the file part's type as the image's `mime_type`, so the SDK sends a `File`'s own type and otherwise picks one from the extension of the file name (for example `.avif`, `.heic`, `.jxl`, `.tiff`). Uploading content you already uploaded, or a file name that already exists in the folder, fails with 409; the error's `existingImage` holds the image that is already there:
 
 ```typescript
 import { ErrorResponse } from "@img-src/sdk/models/errors";
@@ -194,7 +194,10 @@ The free plan allows 100 requests per minute and Pro 500. Responses carry `X-Rat
 
 ## Retries and timeouts
 
-Retries are off by default. Turn them on for the client or for one call; the SDK then retries responses with status 429, 500, 502, 503 or 504 (`retryCodes` changes the list) and, with `retryConnectionErrors`, network errors and timeouts.
+Retries are off by default. Turn them on for the client or for one call; the SDK then retries responses with status 429, 500, 502, 503 or 504 (`retryCodes` changes the list) and, with `retryConnectionErrors`, network errors and timeouts. Some answers are never retried:
+
+- A 429 without a `Retry-After` header comes back at once, because it gives no time to wait for. The monthly upload limit (`LIMIT_EXCEEDED`) answers this way and does not lift by waiting. The limit of 30 signed URLs per minute (`RATE_LIMITED`) also sends no `Retry-After`; retry it yourself after a minute. A browser shows a cross-origin response's `Retry-After` only when the server exposes it through CORS, which the API does not do yet, so in a browser no 429 is retried.
+- Calls that create something (`uploadImage`, `createPreset`, `createSignedUrl`, all POST) are retried only when the API cannot have acted on them: a 429 with `Retry-After`, which the rate limiter sends before the request reaches the operation, and, with `retryConnectionErrors`, a connection that was never made (refused, DNS failure, connect timeout). A 5xx, a timeout or a connection dropped after sending comes back at once, because the API may already have stored the image, preset or URL. The SDK can tell these apart only on Node.js, whose fetch reports why it failed; on other runtimes a failed POST is not retried.
 
 ```typescript
 const imgsrc = new Imgsrc({
@@ -211,7 +214,7 @@ const imgsrc = new Imgsrc({
 await imgsrc.usage.getUsage({ retries: { strategy: "none" }, timeoutMs: 2_000 });
 ```
 
-`timeoutMs` applies to each attempt. Passing your own `signal` in the options replaces it. Between attempts the SDK waits for the `Retry-After` header, capped at `maxInterval`; without one it backs off exponentially. Aborting your `signal` during that wait ends the call at once with `RequestAbortedError`. After `maxElapsedTime` the last error response is returned.
+`timeoutMs` applies to each attempt. Passing your own `signal` in the options replaces it. Between attempts the SDK waits for the `Retry-After` header, capped at `maxInterval`; without one it backs off exponentially. No wait runs past `maxElapsedTime`: a `Retry-After` longer than the time left returns the 429 at once, and the last backoff wait is cut to the time left. Aborting your `signal` during a wait ends the call at once with `RequestAbortedError`. When `maxElapsedTime` is up, the last error response is returned.
 
 ## Server URL, HTTP client and debugging
 

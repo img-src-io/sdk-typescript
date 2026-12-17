@@ -178,6 +178,9 @@ export class ClientSDK {
         statusCodes: options.retryCodes,
         // Follows the caller's signal; the per-attempt timeouts are not on it.
         signal: request.signal,
+        // Every POST creates something (an image, a preset, a signed URL).
+        // The one PATCH sets visibility to a value, so repeating it is safe.
+        idempotent: request.method !== "POST",
       },
     ).then(
       (response) => OK({ response, release }),
