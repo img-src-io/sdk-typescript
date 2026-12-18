@@ -1,4 +1,4 @@
-import { isConnectionError, isTimeoutError } from "./http.js";
+import { isConnectFailure, isConnectionError, isTimeoutError } from "./http.js";
 
 export type BackoffStrategy = {
   initialInterval: number;
@@ -72,6 +72,12 @@ export async function retry(
     statusCodes: string[];
     /** Ends the wait between attempts: the retry rejects with its reason. */
     signal?: AbortSignal | undefined;
+    /**
+     * False for a request that must not run twice (POST). It is then retried
+     * only when the API cannot have acted on it: a connection that was never
+     * made, or a 429 from the rate limiter, which answers before any handler.
+     */
+    idempotent?: boolean | undefined;
   },
 ): Promise<Response> {
   switch (options.config.strategy) {
@@ -80,6 +86,7 @@ export async function retry(
         wrapFetcher(fetchFn, {
           statusCodes: options.statusCodes,
           retryConnectionErrors: !!options.config.retryConnectionErrors,
+          idempotent: options.idempotent ?? true,
         }),
         options.config.backoff ?? defaultBackoff,
         options.signal,
@@ -94,12 +101,13 @@ function wrapFetcher(
   options: {
     statusCodes: string[];
     retryConnectionErrors: boolean;
+    idempotent: boolean;
   },
 ): () => Promise<Response> {
   return async () => {
     try {
       const res = await fn();
-      if (isRetryableResponse(res, options.statusCodes)) {
+      if (isRetryableResponse(res, options.statusCodes, options.idempotent)) {
         throw new TemporaryError(
           "Response failed with retryable status code",
           res,
@@ -112,10 +120,12 @@ function wrapFetcher(
         throw err;
       }
 
-      if (
-        options.retryConnectionErrors &&
-        (isTimeoutError(err) || isConnectionError(err))
-      ) {
+      // A timeout or a reset may come after the server got the request, so
+      // only a connection that was never made is safe to repeat for a POST.
+      const retryable = options.idempotent
+        ? isTimeoutError(err) || isConnectionError(err)
+        : isConnectFailure(err);
+      if (options.retryConnectionErrors && retryable) {
         throw err;
       }
 
@@ -126,8 +136,24 @@ function wrapFetcher(
 
 const codeRangeRE = new RegExp("^[0-9]xx$", "i");
 
-function isRetryableResponse(res: Response, statusCodes: string[]): boolean {
+function isRetryableResponse(
+  res: Response,
+  statusCodes: string[],
+  idempotent: boolean,
+): boolean {
   const actual = `${res.status}`;
+  // Only the rate limiter's 429 says when to come back, and it answers before
+  // any handler runs. A 429 without Retry-After gives no time to wait for:
+  // the monthly upload limit (LIMIT_EXCEEDED) does not lift by waiting.
+  const rateLimited = res.status === 429 && res.headers.has("retry-after");
+  if (res.status === 429 && !rateLimited) {
+    return false;
+  }
+  // A 5xx does not prove the API stored nothing: an upload can fail after
+  // its row is written, and a gateway error can come after the handler ran.
+  if (!idempotent && !rateLimited) {
+    return false;
+  }
 
   return statusCodes.some((code) => {
     if (!codeRangeRE.test(code)) {
@@ -166,18 +192,18 @@ async function retryBackoff(
       if (err instanceof PermanentError) {
         throw err.cause;
       }
-      const elapsed = Date.now() - start;
-      if (elapsed > maxElapsedTime) {
-        if (err instanceof TemporaryError) {
-          return err.response;
-        }
-
-        throw err;
-      }
-
+      // No wait runs past maxElapsedTime: a Retry-After that would is not
+      // waited for at all, and a backoff wait is cut to the time left.
+      const left = maxElapsedTime - (Date.now() - start);
       let retryInterval = 0;
       if (err instanceof TemporaryError) {
         retryInterval = retryIntervalFromResponse(err.response);
+        if (left <= 0 || retryInterval > left) {
+          return err.response;
+        }
+        discard(err.response);
+      } else if (left <= 0) {
+        throw err;
       }
 
       if (retryInterval <= 0) {
@@ -185,11 +211,29 @@ async function retryBackoff(
           initialInterval * Math.pow(x, exponent) + Math.random() * 1000;
       }
 
-      const d = Math.min(retryInterval, maxInterval);
+      const d = Math.min(retryInterval, maxInterval, left);
 
       await delay(d, signal);
       x++;
     }
+  }
+}
+
+// A retried response is never read, but its body still holds the connection:
+// undici frees it only once the body is read or cancelled, and otherwise not
+// until garbage collection. Not awaited: a custom fetcher's stream may never
+// settle its cancel, and a body a hook already locked rejects it. A custom
+// fetcher's body may also not be a web stream at all (node-fetch's is a Node
+// Readable), so it is cancelled only when it can be.
+function discard(res: Response) {
+  const body: unknown = res.body;
+  if (body == null || typeof (body as { cancel?: unknown }).cancel !== "function") {
+    return;
+  }
+  try {
+    (body as ReadableStream).cancel().catch(() => {});
+  } catch {
+    // Nothing to free that the garbage collector will not.
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@img-src/sdk",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "Taehun <taehun@taehun.dev> (https://github.com/Taehun)",
   "engines": {
     "node": ">=20"
@@ -37,10 +37,12 @@
     "lint": "eslint --cache --max-warnings=0 src",
     "build": "tshy",
     "test": "vitest run",
+    "type-check:test": "tsc -p tsconfig.test.json",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.8",
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "tshy": "^4.1.4",

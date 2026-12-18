@@ -48,7 +48,7 @@ export function serverURLFromOptions(options: SDKOptions): URL {
   return new URL(serverURL);
 }
 
-const sdkVersion = "0.4.0";
+const sdkVersion = "0.4.1";
 
 export const SDK_METADATA = {
   language: "typescript",

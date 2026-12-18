@@ -9,6 +9,7 @@
 
 /eslint.config.mjs
 /vitest.config.ts
+/tsconfig.test.json
 /test
 /examples
 /.tshy

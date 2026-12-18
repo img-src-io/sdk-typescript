@@ -112,12 +112,53 @@ describe("images.uploadImage", () => {
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
   });
 
+  // The API stores the part's Content-Type as the image's mime_type (falling
+  // back to the detected format only when the part has none), so each format
+  // it accepts must go out with its own type, not application/octet-stream.
+  it.each([
+    ["a.avif", "image/avif"],
+    ["a.heic", "image/heic"],
+    ["a.heif", "image/heif"],
+    ["a.jxl", "image/jxl"],
+    ["a.bmp", "image/bmp"],
+    ["a.tif", "image/tiff"],
+    ["a.tiff", "image/tiff"],
+    ["a.tga", "image/x-tga"],
+    ["a.pnm", "image/x-portable-anymap"],
+    ["a.pbm", "image/x-portable-bitmap"],
+    ["a.pgm", "image/x-portable-graymap"],
+    ["a.ppm", "image/x-portable-pixmap"],
+    ["a.pam", "image/x-portable-arbitrarymap"],
+    ["a.qoi", "image/qoi"],
+    ["a.hdr", "image/vnd.radiance"],
+    ["a.exr", "image/x-exr"],
+    ["A.JPEG", "image/jpeg"],
+  ])("sends %s as %s", async (fileName, type) => {
+    const { sdk, calls } = sdkWith(async () => json(201, uploaded));
+    await sdk.images.uploadImage({ file: { fileName, content: new Uint8Array([1]) } });
+    const file = (await calls[0]!.formData()).get("file") as File;
+    expect([file.name, file.type]).toEqual([fileName, type]);
+  });
+
+  it("types a File that has none from its name, and keeps a File's own type", async () => {
+    const { sdk, calls } = sdkWith(async () => json(201, uploaded));
+    await sdk.images.uploadImage({ file: new File([new Uint8Array([1, 2])], "scan.heic") });
+    await sdk.images.uploadImage({
+      file: new File([new Uint8Array([1])], "odd.png", { type: "image/webp" }),
+    });
+    const [typed, own] = await Promise.all(
+      calls.map(async (c) => (await c.formData()).get("file") as File),
+    );
+    expect([typed!.name, typed!.type, typed!.size]).toEqual(["scan.heic", "image/heic", 2]);
+    expect([own!.name, own!.type]).toEqual(["odd.png", "image/webp"]);
+  });
+
   it("sends an unknown extension as application/octet-stream", async () => {
     // The API detects the format from the bytes, so the type is only a hint.
     const { sdk, calls } = sdkWith(async () => json(201, uploaded));
-    await sdk.images.uploadImage({ file: { fileName: "scan.heic", content: new Uint8Array([1]) } });
+    await sdk.images.uploadImage({ file: { fileName: "scan.raw", content: new Uint8Array([1]) } });
     const file = (await calls[0]!.formData()).get("file") as File;
-    expect([file.name, file.type]).toEqual(["scan.heic", "application/octet-stream"]);
+    expect([file.name, file.type]).toEqual(["scan.raw", "application/octet-stream"]);
   });
 
   it("leaves out target_path and visibility when they are null", async () => {

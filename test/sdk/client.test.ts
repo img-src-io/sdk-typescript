@@ -22,6 +22,12 @@ import type { BackoffStrategy, RetryConfig } from "../../src/lib/retries.js";
 const notFound = {
   error: { code: "NOT_FOUND", message: "Image not found", status: 404 },
 };
+const unavailable = {
+  error: { code: "UNAVAILABLE", message: "Try again", status: 503 },
+};
+const monthlyLimit = {
+  error: { code: "LIMIT_EXCEEDED", message: "Monthly upload limit reached", status: 429 },
+};
 const listPage = {
   images: [
     {
@@ -245,6 +251,7 @@ describe("retries", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   const rateLimited = (retryAfter: string) =>
@@ -296,7 +303,7 @@ describe("retries", () => {
 
   it("caps a long Retry-After at maxInterval", async () => {
     const { fetcher, sentAt } = scripted(
-      () => rateLimited("3600"),
+      () => rateLimited("30"),
       () => json(200, listPage),
     );
     const { sdk } = sdkWith(fetcher, {
@@ -306,13 +313,15 @@ describe("retries", () => {
     expect(sentAt).toEqual([0, 1000]);
   });
 
-  it("gives up after maxElapsedTime and raises the last 429", async () => {
+  it("raises the last 429 once its Retry-After outlasts maxElapsedTime", async () => {
     const { fetcher, sentAt } = scripted(() => rateLimited("1"));
     const { sdk } = sdkWith(fetcher, {
       retryConfig: backoff({ maxInterval: 60_000, maxElapsedTime: 2500 }),
     });
-    const { error } = await settle(sdk.images.listImages());
-    expect(sentAt).toEqual([0, 1000, 2000, 3000]);
+    const { error, ms } = await settle(sdk.images.listImages());
+    // At 2000 ms only 500 ms are left, less than the 1 s it asks for.
+    expect(sentAt).toEqual([0, 1000, 2000]);
+    expect(ms).toBe(2000);
     expect(error).toBeInstanceOf(ErrorResponse);
     const err = error as ErrorResponse;
     expect(err.error.code).toBe("RATE_LIMIT_EXCEEDED");
@@ -320,9 +329,42 @@ describe("retries", () => {
     expect(err.httpMeta.response.headers.get("retry-after")).toBe("1");
   });
 
+  it("returns a 429 at once when its Retry-After is longer than maxElapsedTime", async () => {
+    const { fetcher, sentAt } = scripted(
+      () => rateLimited("3600"),
+      () => json(200, listPage),
+    );
+    const { sdk } = sdkWith(fetcher, {
+      retryConfig: backoff({ maxInterval: 1000, maxElapsedTime: 60_000 }),
+    });
+    const { error, ms } = await settle(sdk.images.listImages());
+    expect((error as ErrorResponse).error.code).toBe("RATE_LIMIT_EXCEEDED");
+    expect([sentAt, ms]).toEqual([[0], 0]);
+  });
+
+  it("cuts the last backoff wait to the time left in maxElapsedTime", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const { fetcher, sentAt } = scripted(() => json(503, unavailable));
+    const { sdk } = sdkWith(fetcher, {
+      retryConfig: backoff({
+        initialInterval: 1000,
+        maxInterval: 60_000,
+        exponent: 1,
+        maxElapsedTime: 2500,
+      }),
+    });
+    const { error, ms } = await settle(sdk.images.listImages());
+    expect(error).toBeInstanceOf(ErrorResponse);
+    // Waits of 0, 1000 and then 2000 ms, the last cut to the 1500 ms left.
+    expect(sentAt).toEqual([0, 0, 1000, 2500]);
+    expect(ms).toBe(2500);
+  });
+
   it.each([
     ["a 404", () => json(404, notFound), undefined],
     ["a 429 left out of retryCodes", () => rateLimited("1"), ["503"]],
+    // The monthly upload limit: waiting does not lift it, so no Retry-After.
+    ["a 429 without Retry-After", () => json(429, monthlyLimit), undefined],
   ])("does not retry %s", async (_label, response, retryCodes) => {
     const { fetcher, sentAt } = scripted(response, () => json(200, listPage));
     const { sdk } = sdkWith(fetcher, { retryConfig: backoff() });
@@ -336,15 +378,13 @@ describe("retries", () => {
   });
 
   it("retries only when a retry policy is set, per SDK or per call", async () => {
-    const unavailable = () =>
-      json(503, { error: { code: "UNAVAILABLE", message: "Try again", status: 503 } });
-    const first = scripted(unavailable, () => json(200, listPage));
+    const first = scripted(() => json(503, unavailable), () => json(200, listPage));
     const { sdk } = sdkWith(first.fetcher);
     const { error } = await settle(sdk.images.listImages());
     expect(error).toBeInstanceOf(ErrorResponse);
     expect(first.sentAt).toHaveLength(1);
 
-    const second = scripted(unavailable, () => json(200, listPage));
+    const second = scripted(() => json(503, unavailable), () => json(200, listPage));
     const { sdk: sdk2 } = sdkWith(second.fetcher);
     const { value } = await settle(
       sdk2.images.listImages(undefined, undefined, undefined, { retries: backoff() }),
@@ -393,6 +433,145 @@ describe("retries", () => {
     const { value } = await settle(sdk2.images.listImages());
     expect(value!.imageListResponse!.total).toBe(1);
     expect(on.sentAt).toHaveLength(2);
+  });
+
+  // POST is not idempotent: a second upload after the API stored the first
+  // fails as DUPLICATE_IMAGE, and a second signed URL is a second URL.
+  const upload = (sdk: Imgsrc) =>
+    imagesUploadImage(sdk, {
+      file: { fileName: "photo.png", content: new Uint8Array([137, 80, 78, 71]) },
+    });
+
+  it.each([500, 502, 503, 504])("does not retry an upload on a %i", async (status) => {
+    const { fetcher, sentAt } = scripted(
+      () => json(status, unavailable),
+      () => json(201, uploaded),
+    );
+    const { sdk } = sdkWith(fetcher, { retryConfig: backoff() });
+    const { value } = await settle(upload(sdk));
+    expect(value!.ok).toBe(false);
+    expect(sentAt).toEqual([0]);
+  });
+
+  it("does not retry an upload whose connection failed after it was sent", async () => {
+    const reset = () =>
+      Promise.reject(
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+        }),
+      );
+    const dropped = scripted(reset, () => json(201, uploaded));
+    const { sdk } = sdkWith(dropped.fetcher, {
+      retryConfig: { ...backoff(), retryConnectionErrors: true },
+    });
+    const first = await settle(upload(sdk));
+    expect(first.value!.ok).toBe(false);
+    expect(!first.value!.ok && first.value!.error).toBeInstanceOf(ConnectionError);
+    expect(dropped.sentAt).toHaveLength(1);
+
+    let attempts = 0;
+    const { sdk: sdk2 } = sdkWith(
+      (req) => (++attempts > 1 ? Promise.resolve(json(201, uploaded)) : hang(req)),
+      { timeoutMs: 50, retryConfig: { ...backoff(), retryConnectionErrors: true } },
+    );
+    const timedOut = await settle(upload(sdk2));
+    expect(!timedOut.value!.ok && timedOut.value!.error).toBeInstanceOf(RequestTimeoutError);
+    expect(attempts).toBe(1);
+  });
+
+  // The shapes Node's fetch (undici) rejects with when no connection was made.
+  it.each([
+    ["refused", { code: "ECONNREFUSED" }],
+    ["refused on every address", Object.assign(new AggregateError([]), { code: "ECONNREFUSED" })],
+    ["a DNS failure", { code: "ENOTFOUND" }],
+    ["a connect timeout", { code: "UND_ERR_CONNECT_TIMEOUT" }],
+  ])("retries an upload whose connection was never made: %s", async (_label, cause) => {
+    const refused = () =>
+      scripted(
+        () => Promise.reject(new TypeError("fetch failed", { cause })),
+        () => json(201, uploaded),
+      );
+    const off = refused();
+    const { sdk } = sdkWith(off.fetcher, { retryConfig: backoff() });
+    expect((await settle(upload(sdk))).value!.ok).toBe(false);
+    expect(off.sentAt).toHaveLength(1);
+
+    const on = refused();
+    const { sdk: sdk2 } = sdkWith(on.fetcher, {
+      retryConfig: { ...backoff(), retryConnectionErrors: true },
+    });
+    const { value } = await settle(upload(sdk2));
+    expect(value!.ok).toBe(true);
+    expect(on.sentAt).toHaveLength(2);
+  });
+
+  // A response whose body is still on the wire, as fetch returns it: undici
+  // frees the connection only once the body is read or cancelled.
+  function onTheWire(res: Response) {
+    const state = { cancelled: false };
+    const bytes = res.arrayBuffer();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(c) {
+          c.enqueue(new Uint8Array(await bytes));
+          c.close();
+        },
+        cancel() {
+          state.cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = new Response(body, { status: res.status, headers: res.headers });
+    return { response, state };
+  }
+
+  it("cancels the body of a response it retries, not of the one it returns", async () => {
+    const retried = onTheWire(rateLimited("1"));
+    const returned = onTheWire(json(200, listPage));
+    const { fetcher } = scripted(() => retried.response, () => returned.response);
+    const { sdk } = sdkWith(fetcher, { retryConfig: { strategy: "backoff" } });
+    const { value } = await settle(sdk.images.listImages());
+    expect(value!.imageListResponse!.total).toBe(1);
+    expect(retried.state.cancelled).toBe(true);
+    expect(returned.state.cancelled).toBe(false);
+  });
+
+  it("cancels the retried response's body when the caller aborts during the backoff", async () => {
+    const retried = onTheWire(rateLimited("60"));
+    const { fetcher } = scripted(() => retried.response);
+    const { sdk } = sdkWith(fetcher, { retryConfig: { strategy: "backoff" } });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const { error } = await settle(
+      sdk.images.listImages(undefined, undefined, undefined, {
+        signal: controller.signal,
+      }),
+    );
+    expect(error).toBeInstanceOf(RequestAbortedError);
+    expect(retried.state.cancelled).toBe(true);
+  });
+
+  it("still retries when a custom fetcher's body cannot be cancelled", async () => {
+    // node-fetch's body is a Node Readable, which has no cancel().
+    const nodeStyle = json(503, unavailable);
+    Object.defineProperty(nodeStyle, "body", { value: { pipe() {} } });
+    const { fetcher, sentAt } = scripted(() => nodeStyle, () => json(200, listPage));
+    const { sdk } = sdkWith(fetcher, { retryConfig: backoff() });
+    const { value } = await settle(sdk.images.listImages());
+    expect(value!.imageListResponse!.total).toBe(1);
+    expect(sentAt).toHaveLength(2);
+  });
+
+  it("reads the last response's body when it gives up", async () => {
+    const attempts = [onTheWire(rateLimited("1")), onTheWire(rateLimited("1"))];
+    const { fetcher } = scripted(...attempts.map((a) => () => a.response));
+    const { sdk } = sdkWith(fetcher, {
+      retryConfig: backoff({ maxInterval: 60_000, maxElapsedTime: 1500 }),
+    });
+    const { error } = await settle(sdk.images.listImages());
+    expect((error as ErrorResponse).error.code).toBe("RATE_LIMIT_EXCEEDED");
+    expect(attempts.map((a) => a.state.cancelled)).toEqual([true, false]);
   });
 
   it("stops waiting as soon as the caller aborts during a backoff", async () => {
