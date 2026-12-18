@@ -14,6 +14,7 @@ Scope: operations an `imgsrc_` API key can call (images, presets, settings, usag
 npm install          # Install dependencies
 npm run build        # Build via tshy (outputs ESM + CommonJS to dist/)
 npm run lint         # ESLint with zero warnings allowed
+npm run type-check:test  # tsc over test/ (tsconfig.test.json); build only checks src/
 npm test             # Run tests (CI runs this across Node 20, 22, 24)
 ```
 
@@ -22,7 +23,7 @@ There is no `npm run dev` or watch mode — this is a library, not an applicatio
 ### CI Checks (what PR builds run)
 
 ```bash
-npm run build && npm test
+npm run build && npm run lint && npm run type-check:test && npm test
 ```
 
 CI matrix: Node.js 20, 22, 24 on ubuntu-latest. Vitest 5 declares Node `^22.12 || ^24 || >=26`, so `npm ci` warns `EBADENGINE` on Node 20; the suite still runs there. TypeScript stays on 6.x because typescript-eslint 8 supports `typescript <6.1.0`.
@@ -73,6 +74,8 @@ src/
 - **Optional response fields must be wrapped in `z.optional`.** zod ≥ 4.4 treats an object key as optional only then; a union with `z.undefined()` no longer counts. The API omits absent fields instead of sending null. Until 0.3.4, `types.optional`/`types.nullable` used the union form, so every list call and every API error without `error.path` failed with `ResponseValidationError` (the 0.3.3 tests passed null instead of omitting keys, which hid it). Test responses with keys omitted, as the API sends them.
 - **A func's `$do` must never throw.** `APIPromise` keeps a second derived promise, so a throw becomes an unhandled rejection that crashes Node. Return `ERR(...)`; `callOperation` catches its own failures (bad input, a bad path parameter, a failing `bearerAuth` callback, unparseable JSON) and returns them as a `Result`; anything else that throws while building the request becomes `UnexpectedClientError`.
 - **Credentials stay out of what consumers log.** `httpMeta.request` on results and errors, and the request in `$inspect()`'s `APICall`, is a copy without credential headers (`requestWithoutCredentials` in `lib/http.ts`), and `debugLogger` prints those headers as `[REDACTED]`.
+- **Retry rules.** A 429 is retried only when it carries `Retry-After`; without it (the monthly upload limit, `LIMIT_EXCEEDED`) the 429 comes back at once. No wait runs past `maxElapsedTime`, and a `Retry-After` longer than the time left returns the 429 at once. POST (`uploadImage`, `createPreset`, `createSignedUrl`) is retried only on a 429 with `Retry-After`, which the API's rate limiter sends before any handler runs, and, with `retryConnectionErrors`, on a connection never made (`isConnectFailure` in `lib/http.ts` reads the Node/undici error code from the cause chain; on runtimes that do not report it, a failed POST is not retried). Never on a 5xx or a timeout: those handlers can answer 500 after they stored the result. The body of every response that is retried is cancelled (`discard` in `lib/retries.ts`), or undici holds the socket until GC.
+- **Upload Content-Type.** The API stores the part's Content-Type as the image's `mime_type`, so `lib/files.ts` must list every input format the API accepts (avif, heic, jxl, tiff, …). A `File` with an empty type gets one from its name, because FormData sends a typeless part as `application/octet-stream`.
 - **`timeoutMs` applies per attempt.** `_do` gives each retry its own timeout (`withTimeout` in `lib/sdks.ts`); one signal shared across retries made every retry abort at once until `maxElapsedTime` (1 h). It does not use `AbortSignal.timeout`: a `Request` follows its signal through a weak reference, so with a custom fetcher that only waits for the abort event, GC could collect the whole attempt before the timeout fired and the call hung. The timer callback holds the attempt's `Request`. `_do` returns a `release` that clears every attempt's timer; `callOperation` calls it after reading the body, so the timeout covers the body read and does not keep a finished request (an upload's bytes) alive.
 - **Upload sends the file name the API stores.** The API saves an upload at `${target_path}/${file part name}`; `target_path` is a folder. A plain `Blob` would be named `blob`, so `imagesUploadImage` rejects a Blob without a `name` and asks for `{ fileName, content }`.
 
@@ -89,7 +92,7 @@ The SDK uses **Vitest** for testing. Test infrastructure includes:
 ### Test Categories
 
 - **Request contract tests** (`test/sdk/operations.test.ts`): one per operation. Each fakes only `fetch` and asserts the method, path, query and body/form fields the SDK sends, then parses a response shaped like the API's (optional keys omitted). Extend it when an operation changes.
-- **Client behavior tests** (`test/sdk/client.test.ts`): credentials redaction, per-attempt timeouts, retries (Retry-After, maxInterval cap, maxElapsedTime bound, abort during a backoff), connection errors, server URL and headers, HTTPClient hooks, path-segment checks, User-Agent version. Timer tests run on vitest's fake clock (`settle()` runs it until the call is done), so no test waits in real time; keep it that way.
+- **Client behavior tests** (`test/sdk/client.test.ts`): credentials redaction, per-attempt timeouts, retries (Retry-After, no retry of a 429 without it, maxInterval cap, maxElapsedTime bound and cut, POST rules, cancelled bodies, abort during a backoff), connection errors, server URL and headers, HTTPClient hooks, path-segment checks, User-Agent version. Timer tests run on vitest's fake clock (`settle()` runs it until the call is done), so no test waits in real time; keep it that way.
 - **Component Schema Tests** (`test/components/`): parse model types directly.
 - **Integration Tests** (`test/integration/sdk-e2e.test.ts`): E2E tests against the live API (not run in CI)
 
